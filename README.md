@@ -10,16 +10,19 @@
 ## Features
 
 - **Custom Player Layout:** Centered playback bar with smooth drag-and-scrub progress slider, horizontal volume slider, **Song / Video** capsule switcher, draggable + click-to-play queue ordering, and segmented sidebar navigation slider.
-- **Built-in Spotify Mode:** Switch between YouTube Music and the official Spotify Web Player inside the same window from the left sidebar (powered by Microsoft Edge WebView2 Runtime), unloading YouTube Music while Spotify is active to save RAM and automatically restoring the last used mode on startup.
+- **Built-in Native Spotify Mode:** Switch between YouTube Music and the native Windows Spotify desktop app inside the same window from the left sidebar using a 100% isolated Tempo runtime and private cache (never modifying your installed Spotify), unloading YouTube Music while Spotify is active to save RAM and automatically restoring the last used mode on startup.
 - **Synced Lyrics:** Preconfigured with **LRCLib** (default) and **YTMusic** providers, with lazy on-demand romanization.
-- **In-App Settings:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.4`), custom CSS theme loading, automatic update checking, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
+- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.4`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
 
 ---
 
-## What's New in Version 0.0.4 (Auto-Update Test Release)
+## What's New in Version 0.0.4
 
-- **Automatic GitHub Releases Updater (Setup & Portable):** Checks GitHub Releases on startup (configurable in **Settings → Options → Updates**) and asks before downloading, verifying SHA-512 checksums, updating Setup or Portable automatically, and relaunching Tempo Desktop.
-- **Isolated Native Spotify Runtime:** Runs Spotify inside Tempo's private runtime and cache directory without modifying the installed Spotify app, with tactile animated progress bar scrubbing/click-to-seek and clear Microsoft Store detection guidance.
+- **GitHub Releases Auto-Updater (Setup & Portable):** Automatically checks GitHub Releases on startup (configurable in **Settings → Options → Updates** or triggered manually anytime), prompts the user with release notes, downloads with live progress, verifies file size, PE header, and SHA-512 checksums (`latest.yml` / `SHA512SUMS.txt`), atomically replaces Portable executables in-place or runs silent in-place NSIS Setup upgrades (`--updated /S /D=...`), and relaunches Tempo Desktop.
+- **100% Isolated Native Spotify Runtime:** Copies the installed classic Spotify desktop app into Tempo's private runtime and cache (`%LOCALAPPDATA%\Tempo Desktop\spotify-runtime` and `spotify-cache`) without hardlinks or touching `%APPDATA%\Spotify`, preventing Spotify self-updater conflicts.
+- **Tactile Animated Spotify Progress Bar:** Smooth height expansion, spring-blooming knob, velocity-reactive drag tilt, smooth click-to-seek glide with expanding target ring, hover caret, floating time/delta tooltip, and volume bar glide.
+- **Clean Missing-Spotify & Microsoft Store Detection:** Automatically detects when Spotify is missing or installed from the Microsoft Store and guides the user directly to download the classic Windows desktop build from `spotify.com/cz/download/windows/`, auto-retrying as soon as Spotify is installed.
+- **Additional RAM & Startup Refinements:** Lazy `ElectronStore` initialization, post-startup settle V8 GC & cold working-set trimming (excluding AudioService), safe Chromium/CEF cache caps, and narrowed `MutationObserver` scopes.
 
 ## What's New in Version 0.0.3
 
