@@ -2439,24 +2439,22 @@
 
     /* Subtle Ambient Top Navigation Bar & Refined Search Pill
        (Matches Tempo's restrained obsidian aesthetic — soft album-tinted wash,
-       machined hairline borders, optically aligned 44px controls, zero loud neon) */
+       machined hairline borders, optically aligned 44px controls, zero loud neon.
+       Elevated to Spotify's --above-everything-grid-area-z-index with negative
+       z-index ambient backdrop so search dropdowns always float cleanly above
+       the main content grid without disturbing Spotify's native child positioning.) */
     html:not([data-tempo-anim="off"]) #global-nav-bar {
       position: relative !important;
-      isolation: isolate;
+      z-index: var(--above-everything-grid-area-z-index, 7) !important;
       overflow: visible !important;
       background-color: #070709 !important;
       background-image: none !important;
     }
 
-    html:not([data-tempo-anim="off"]) #global-nav-bar > :not(.tempo-sp-nav-ambient) {
-      position: relative;
-      z-index: 1;
-    }
-
     .tempo-sp-nav-ambient {
       position: absolute;
       inset: 0;
-      z-index: 0;
+      z-index: -1;
       overflow: hidden;
       pointer-events: none;
       contain: strict;
@@ -2689,18 +2687,35 @@
       transform: scale(1.05);
     }
 
-    /* Matching dark obsidian dropdown for recent searches / search suggestions */
-    html:not([data-tempo-anim="off"]) :is(#recent-searches-dropdown, [data-testid="recent-searches-dropdown"]) {
-      border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    /* Matching dark obsidian dropdown for search suggestions & recent searches */
+    html:not([data-tempo-anim="off"]) :is(
+      #search-dropdown,
+      [data-testid="search-dropdown"],
+      #recent-searches-dropdown,
+      [data-testid="recent-searches-dropdown"]
+    ) {
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.095) !important;
       border-radius: 14px !important;
-      background-color: rgba(14, 14, 18, 0.96) !important;
+      background-color: rgba(15, 15, 19, 0.97) !important;
       background-image:
         radial-gradient(
-          ellipse 80% 42% at 18% 0%,
-          rgba(var(--tempo-sp-ambient-1-rgb), 0.11) 0%,
+          ellipse 80% 40% at 18% 0%,
+          rgba(var(--tempo-sp-ambient-1-rgb), 0.12) 0%,
           transparent 72%
         ) !important;
-      box-shadow: 0 20px 52px rgba(0, 0, 0, 0.68) !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        0 20px 52px rgba(0, 0, 0, 0.72) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) :is(
+      #search-dropdown,
+      [data-testid="search-dropdown"],
+      #recent-searches-dropdown,
+      [data-testid="recent-searches-dropdown"]
+    ) > div {
+      background-color: transparent !important;
     }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
