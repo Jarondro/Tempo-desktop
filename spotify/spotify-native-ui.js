@@ -20,6 +20,7 @@
   const STORAGE_KEYS = {
     animEnabled: 'tempo-native-anim-enabled',
     qualityPillEnabled: 'tempo-native-quality-pill',
+    qualityDefaultApplied: 'tempo-native-quality-default-auto-v1',
     adBlockEnabled: 'tempo-native-adblock-enabled',
     hideUpgradeEnabled: 'tempo-native-hide-upgrade',
     audioAdGuardEnabled: 'tempo-native-ad-audio-guard',
@@ -957,6 +958,17 @@
      ========================================================================= */
   const QUALITY_OPTIONS = [
     {
+      value: 0,
+      id: 'auto',
+      label: 'Automaticky',
+      desc: 'Výchozí · přizpůsobí se rychlosti připojení',
+      shortBadge: 'AUTO',
+      shortRate: '',
+      badgeText: 'Auto',
+      minMsq: 0,
+      visualTier: 'normal',
+    },
+    {
       value: 5,
       id: 'lossless',
       label: 'Lossless',
@@ -1011,17 +1023,6 @@
       minMsq: 0,
       visualTier: 'low',
     },
-    {
-      value: 0,
-      id: 'auto',
-      label: 'Automaticky',
-      desc: 'Přizpůsobí se rychlosti připojení',
-      shortBadge: 'AUTO',
-      shortRate: '',
-      badgeText: 'Auto',
-      minMsq: 0,
-      visualTier: 'normal',
-    },
   ];
 
   const QUALITY_BY_VALUE = new Map(QUALITY_OPTIONS.map((q) => [q.value, q]));
@@ -1073,7 +1074,6 @@
     refreshFromApi: null,
     streamingQuality: 0,
     maxSupportedQuality: 1,
-    autoAdjustQuality: true,
     supportedFormatValues: new Set([0, 1, 2, 3, 4]),
     playbackQuality: null,
     isPlaying: false,
@@ -1579,9 +1579,29 @@
       } catch {}
 
       try {
-        if (q.autoAdjustQuality && typeof q.autoAdjustQuality.getValue === 'function') {
+        if (
+          q.autoAdjustQuality &&
+          typeof q.autoAdjustQuality.getValue === 'function' &&
+          typeof q.autoAdjustQuality.setValue === 'function'
+        ) {
           const autoAdj = await q.autoAdjustQuality.getValue();
-          state.autoAdjustQuality = Boolean(autoAdj);
+          if (autoAdj) {
+            await q.autoAdjustQuality.setValue(false);
+          }
+        }
+      } catch {}
+
+      try {
+        if (localStorage.getItem(STORAGE_KEYS.qualityDefaultApplied) !== '1') {
+          localStorage.setItem(STORAGE_KEYS.qualityDefaultApplied, '1');
+          if (
+            state.streamingQuality !== 0 &&
+            q.streamingQuality &&
+            typeof q.streamingQuality.setValue === 'function'
+          ) {
+            await q.streamingQuality.setValue(0);
+            state.streamingQuality = 0;
+          }
         }
       } catch {}
 
@@ -1609,15 +1629,6 @@
             state.maxSupportedQuality = val;
             scheduleQualitySync();
           }
-        });
-      }
-    } catch {}
-
-    try {
-      if (q.autoAdjustQuality && typeof q.autoAdjustQuality.subValue === 'function') {
-        q.autoAdjustQuality.subValue((val) => {
-          state.autoAdjustQuality = Boolean(val);
-          scheduleQualitySync();
         });
       }
     } catch {}
@@ -2035,27 +2046,6 @@
     qList.append(row);
   }
 
-  const qAutoRow = document.createElement('label');
-  qAutoRow.className = 'tempo-sp-quality-toggle-row';
-  const qAutoText = document.createElement('span');
-  qAutoText.className = 'tempo-sp-quality-toggle-text';
-  qAutoText.textContent = 'Automaticky upravovat kvalitu';
-  const qAutoInput = document.createElement('input');
-  qAutoInput.type = 'checkbox';
-  qAutoInput.className = 'tempo-sp-quality-switch';
-  qAutoInput.addEventListener('change', async (event) => {
-    event.stopPropagation();
-    const next = qAutoInput.checked;
-    state.autoAdjustQuality = next;
-    try {
-      if (state.qualityApi && state.qualityApi.autoAdjustQuality && typeof state.qualityApi.autoAdjustQuality.setValue === 'function') {
-        await state.qualityApi.autoAdjustQuality.setValue(next);
-      }
-    } catch {}
-    scheduleQualitySync();
-  });
-  qAutoRow.append(qAutoText, qAutoInput);
-
   const qFooter = document.createElement('div');
   qFooter.className = 'tempo-sp-quality-footer';
   const qTelemetry = document.createElement('span');
@@ -2064,16 +2054,63 @@
   qNote.className = 'tempo-sp-quality-note';
   qFooter.append(qTelemetry, qNote);
 
-  qualityPopover.append(qHeader, qList, qAutoRow, qFooter);
+  qualityPopover.append(qHeader, qList, qFooter);
+
+  async function reloadCurrentTrackForQualityChange(nextValue) {
+    const pApi = state.playerApi;
+    if (!pApi || typeof pApi.getState !== 'function' || typeof pApi.play !== 'function') return;
+    try {
+      const st = pApi.getState();
+      if (!st || st.isPaused || !st.item || !st.item.uri || st.item.isLocal) return;
+      if (isAdPlayerState(st)) return;
+
+      const pq = st.playbackQuality;
+      const curBitrate = pq && typeof pq.bitrateLevel === 'number' ? pq.bitrateLevel : 0;
+      const isCached = Boolean(pq && pq.strategy === 4);
+
+      if (nextValue > 0 && curBitrate === nextValue) return;
+      // Spotify Desktop intentionally plays already-cached higher-bitrate local
+      // files (strategy 4) instead of re-downloading a lower bitrate copy; avoid
+      // a pointless audio hiccup when the track is already cached above target.
+      if (nextValue > 0 && isCached && curBitrate > nextValue) return;
+      if (nextValue === 0 && curBitrate >= 3) return;
+
+      const elapsed = Math.max(0, Date.now() - (st.timestamp || Date.now()));
+      const rawPos = (st.positionAsOfTimestamp || 0) + elapsed;
+      const posMs = Math.max(
+        0,
+        Math.min(typeof st.duration === 'number' && st.duration > 0 ? st.duration - 1000 : rawPos, rawPos),
+      );
+      const contextUri =
+        st.context && typeof st.context.uri === 'string' && st.context.uri
+          ? st.context.uri
+          : st.item.uri;
+      const skipTo = st.item.uid ? { uid: st.item.uid } : { uri: st.item.uri };
+
+      await pApi.play({ uri: contextUri }, {}, { skipTo, seekTo: Math.round(posMs) });
+    } catch {}
+  }
 
   async function selectNativeQuality(nextValue) {
     if (!state.qualityApi || !state.qualityApi.streamingQuality || state.busy) return;
     state.busy = true;
     const prev = state.streamingQuality;
     state.streamingQuality = nextValue;
+    try {
+      localStorage.setItem(STORAGE_KEYS.qualityDefaultApplied, '1');
+    } catch {}
     syncQualityUi();
     try {
+      if (
+        state.qualityApi.autoAdjustQuality &&
+        typeof state.qualityApi.autoAdjustQuality.setValue === 'function'
+      ) {
+        try {
+          await state.qualityApi.autoAdjustQuality.setValue(false);
+        } catch {}
+      }
       await state.qualityApi.streamingQuality.setValue(nextValue);
+      await reloadCurrentTrackForQualityChange(nextValue);
     } catch {
       state.streamingQuality = prev;
     } finally {
@@ -2124,14 +2161,26 @@
   function syncQualityUi() {
     syncFrame = 0;
 
-    const selectedOpt = QUALITY_BY_VALUE.get(state.streamingQuality) || QUALITY_OPTIONS[QUALITY_OPTIONS.length - 1];
+    const selectedOpt = QUALITY_BY_VALUE.get(state.streamingQuality) || QUALITY_OPTIONS[0];
     const pq = state.playbackQuality;
     const liveMapped = pq ? mapPlaybackBitrateLevel(pq.bitrateLevel) : null;
     const trackMaxMapped = pq ? mapPlaybackBitrateLevel(pq.highestAvailableQuality) : null;
+    const isPlayingFromCache = Boolean(pq && pq.strategy === 4);
+    const isCachedAboveTarget =
+      state.streamingQuality > 0 &&
+      isPlayingFromCache &&
+      pq &&
+      typeof pq.bitrateLevel === 'number' &&
+      pq.bitrateLevel > state.streamingQuality;
 
-    const displayBadge = liveMapped ? liveMapped.shortBadge : selectedOpt.shortBadge;
-    const displayRate = liveMapped ? liveMapped.shortRate : selectedOpt.shortRate;
-    const visualTier = liveMapped ? liveMapped.visualTier : selectedOpt.visualTier;
+    // When Auto (0) is selected, show the live active bitrate (or AUTO when idle).
+    // When a fixed manual quality is selected and the current track is playing a
+    // previously cached higher-bitrate copy, show the selected target on the pill
+    // so the chosen quality is immediately reflected and explain cache in telemetry.
+    const useLiveForPill = Boolean(liveMapped && (state.streamingQuality === 0 || !isCachedAboveTarget));
+    const displayBadge = useLiveForPill ? liveMapped.shortBadge : selectedOpt.shortBadge;
+    const displayRate = useLiveForPill ? liveMapped.shortRate : selectedOpt.shortRate;
+    const visualTier = useLiveForPill ? liveMapped.visualTier : selectedOpt.visualTier;
 
     if (lastVisualTier !== visualTier) {
       lastVisualTier = visualTier;
@@ -2151,9 +2200,11 @@
       qualityBtnRate.hidden = rateHidden;
     }
 
-    const nextTitle = liveMapped
-      ? `Kvalita zvuku: ${liveMapped.label} · Nastaveno: ${selectedOpt.label}`
-      : `Kvalita zvuku Spotify: ${selectedOpt.label}`;
+    const nextTitle = isCachedAboveTarget && liveMapped
+      ? `Nastaveno: ${selectedOpt.label} · Tato skladba hraje z cache (${liveMapped.label})`
+      : liveMapped
+        ? `Kvalita zvuku: ${liveMapped.label} · Nastaveno: ${selectedOpt.label}`
+        : `Kvalita zvuku Spotify: ${selectedOpt.label}`;
     if (lastTitle !== nextTitle) {
       lastTitle = nextTitle;
       qualityBtn.title = nextTitle;
@@ -2161,7 +2212,7 @@
 
     if (!qualityOpen) return;
 
-    const badgeText = liveMapped
+    const badgeText = useLiveForPill
       ? (liveMapped.shortRate ? `${liveMapped.shortBadge} ${liveMapped.shortRate}` : liveMapped.shortBadge)
       : selectedOpt.badgeText;
     if (qLiveBadge.textContent !== badgeText) qLiveBadge.textContent = badgeText;
@@ -2179,13 +2230,10 @@
       }
     }
 
-    if (qAutoInput.checked !== state.autoAdjustQuality) {
-      qAutoInput.checked = state.autoAdjustQuality;
-    }
-    qAutoRow.hidden = !(state.qualityApi && state.qualityApi.autoAdjustQuality);
-
     let telemetryText;
-    if (liveMapped) {
+    if (isCachedAboveTarget && liveMapped) {
+      telemetryText = `Hraje z cache: ${liveMapped.label} · Nové skladby: ${selectedOpt.label} (${selectedOpt.badgeText})`;
+    } else if (liveMapped) {
       telemetryText = `Aktivní tok: ${liveMapped.label}`;
       if (trackMaxMapped) {
         telemetryText += ` · Skladba až ${trackMaxMapped.shortRate || trackMaxMapped.shortBadge}`;
@@ -3316,44 +3364,6 @@
       background: #0d0d10;
       box-shadow: 0 0 6px rgba(var(--tempo-sp-accent-rgb), 0.38);
     }
-    .tempo-sp-quality-toggle-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-top: 8px;
-      padding: 7px 9px;
-      border-radius: 9px;
-      background: rgba(255, 255, 255, 0.035);
-      cursor: pointer;
-    }
-    .tempo-sp-quality-toggle-row[hidden] { display: none !important; }
-    .tempo-sp-quality-toggle-text { font-size: 11.5px; color: rgba(255, 255, 255, 0.8); }
-    .tempo-sp-quality-switch {
-      position: relative;
-      flex: none;
-      appearance: none;
-      margin: 0;
-      width: 30px;
-      height: 17px;
-      border-radius: 9999px;
-      background: rgba(255, 255, 255, 0.2);
-      cursor: pointer;
-      transition: background-color 160ms ease;
-    }
-    .tempo-sp-quality-switch::after {
-      content: '';
-      position: absolute;
-      top: 2px;
-      left: 2px;
-      width: 13px;
-      height: 13px;
-      border-radius: 50%;
-      background: #f4f4f6;
-      transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms ease;
-    }
-    .tempo-sp-quality-switch:checked { background: var(--tempo-sp-accent); }
-    .tempo-sp-quality-switch:checked::after { transform: translateX(13px); background: #0c0d10; }
     .tempo-sp-quality-footer {
       display: flex;
       flex-direction: column;
