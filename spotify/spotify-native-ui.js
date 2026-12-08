@@ -1014,16 +1014,72 @@
     }
   }
 
+  let observedNpvScrollEl = null;
+  let observedNpvScrollPanel = null;
+  const onNpvScroll = () => {
+    if (!observedNpvScrollEl || !observedNpvScrollPanel) return;
+    const scrolled = observedNpvScrollEl.scrollTop > 12 ? 'true' : 'false';
+    if (observedNpvScrollPanel.dataset.tempoScrolled !== scrolled) {
+      observedNpvScrollPanel.dataset.tempoScrolled = scrolled;
+    }
+  };
+
+  function detachNpvScrollWatcher() {
+    if (observedNpvScrollEl) {
+      observedNpvScrollEl.removeEventListener('scroll', onNpvScroll);
+      observedNpvScrollEl = null;
+    }
+    if (observedNpvScrollPanel) {
+      delete observedNpvScrollPanel.dataset.tempoScrolled;
+      observedNpvScrollPanel = null;
+    }
+  }
+
   function ensureQueueAmbientMounted() {
     const panel = document.querySelector('#Desktop_PanelContainer_Id');
     const isQueuePanel = Boolean(panel && panel.querySelector('#queue-tab'));
-    if (!isQueuePanel) {
+    const isNpvPanel = Boolean(
+      panel &&
+        !isQueuePanel &&
+        (document.querySelector('[data-testid="control-button-npv"][aria-pressed="true"]') ||
+          panel.querySelector(
+            '[data-testid="npv-artist-bio-button"], [data-testid="video-player-npv"], [data-testid="npv-artist-link"]',
+          )),
+    );
+
+    if (!isQueuePanel && !isNpvPanel) {
+      detachNpvScrollWatcher();
+      if (panel && panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
       if (queueAmbientWrap.isConnected) queueAmbientWrap.remove();
       return;
     }
+
+    const panelKind = isQueuePanel ? 'queue' : 'npv';
+    if (panel.dataset.tempoPanel !== panelKind) {
+      panel.dataset.tempoPanel = panelKind;
+    }
+
     if (queueAmbientWrap.parentElement !== panel) {
       panel.prepend(queueAmbientWrap);
     }
+
+    if (isNpvPanel) {
+      const rootChild = panel.querySelector(':scope > div:not(.tempo-sp-queue-ambient)');
+      const vp =
+        (rootChild && rootChild.querySelector('[data-overlayscrollbars-viewport], .os-viewport')) ||
+        (rootChild && rootChild.children[1] && rootChild.children[1].firstElementChild) ||
+        null;
+      if (vp && (vp !== observedNpvScrollEl || panel !== observedNpvScrollPanel)) {
+        detachNpvScrollWatcher();
+        observedNpvScrollEl = vp;
+        observedNpvScrollPanel = panel;
+        vp.addEventListener('scroll', onNpvScroll, { passive: true });
+        onNpvScroll();
+      }
+    } else {
+      detachNpvScrollWatcher();
+    }
+
     const activeQueueLayer =
       ambientState.activeLayerIndex === 0 ? queueAmbientLayerA : queueAmbientLayerB;
     if (!activeQueueLayer.style.backgroundImage) {
@@ -1045,6 +1101,10 @@
         ensureAmbientMounted(bar);
         sampleSpotifyArtwork(bar, false);
       }
+    } else {
+      detachNpvScrollWatcher();
+      const panel = document.querySelector('#Desktop_PanelContainer_Id');
+      if (panel && panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
     }
   }
 
@@ -2979,19 +3039,255 @@
       letter-spacing: -0.008em;
     }
 
-    /* Thin refined scrollbar inside Queue panel */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-vertical {
+    /* Thin refined scrollbar inside Queue & Now Playing View panels */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-vertical {
       width: 6px !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-handle {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-handle {
       background-color: rgba(255, 255, 255, 0.14) !important;
       border-radius: 9999px !important;
       transition: background-color 150ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-handle:hover {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-handle:hover {
       background-color: rgba(255, 255, 255, 0.28) !important;
+    }
+
+    /* Refined Modern Now Playing View Sidebar (Zobrazení Právě hraje)
+       (Matches Queue & Top/Bottom chrome: deep obsidian panel, quiet top
+       album-color ambient wash, frosted header on scroll, crisp 12px media
+       framing, smoked-glass info cards with seamless artist photo fade — zero AI neon) */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] {
+      position: relative !important;
+      isolation: isolate;
+      overflow: hidden !important;
+      border-radius: 12px !important;
+      background-color: #0d0d10 !important;
+      background-image: none !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.048),
+        inset 0 1px 0 rgba(255, 255, 255, 0.065) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) {
+      background-color: transparent !important;
+      background-image: none !important;
+    }
+
+    /* Floating top header — crystal transparent at top, frosted obsidian veil on scroll */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
+      background-color: transparent !important;
+      border-bottom: 1px solid transparent;
+      transition: background-color 200ms ease, border-color 200ms ease, backdrop-filter 200ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"][data-tempo-scrolled="true"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
+      background-color: rgba(13, 13, 16, 0.82) !important;
+      border-bottom-color: rgba(255, 255, 255, 0.065);
+      backdrop-filter: blur(18px) saturate(130%);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child a {
+      font-size: 14px !important;
+      font-weight: 600 !important;
+      letter-spacing: -0.012em !important;
+      color: rgba(245, 245, 247, 0.92) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child button[data-encore-id="buttonTertiary"] {
+      color: rgba(255, 255, 255, 0.62) !important;
+      transition: background-color 150ms ease, color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child button[data-encore-id="buttonTertiary"]:hover {
+      background-color: rgba(255, 255, 255, 0.09) !important;
+      color: #ffffff !important;
+    }
+
+    /* Hero media framing (video player & audio cover art) — crisp 12px frame, studio depth, zero neon */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="video-player-npv"] {
+      border-radius: 12px !important;
+      overflow: hidden !important;
+      box-shadow:
+        0 14px 34px rgba(0, 0, 0, 0.52),
+        0 0 0 1px rgba(255, 255, 255, 0.075) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="video-player-npv"] video {
+      border-radius: 12px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] a[href*="/album/"] img,
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="cover-art-image"] {
+      border-radius: 12px !important;
+      box-shadow:
+        0 16px 38px rgba(0, 0, 0, 0.54),
+        0 0 0 1px rgba(255, 255, 255, 0.075) !important;
+    }
+
+    /* Switch to Audio / Switch to Video frosted smoked obsidian pill */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span) {
+      border-radius: 9999px !important;
+      background-color: rgba(18, 18, 22, 0.58) !important;
+      backdrop-filter: blur(14px) saturate(135%);
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+        inset 0 1px 0 rgba(255, 255, 255, 0.09),
+        0 4px 14px rgba(0, 0, 0, 0.32) !important;
+      color: rgba(245, 245, 247, 0.94) !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span):hover {
+      background-color: rgba(28, 28, 34, 0.78) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.19),
+        inset 0 1px 0 rgba(255, 255, 255, 0.13),
+        0 6px 18px rgba(0, 0, 0, 0.42) !important;
+      color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span):active {
+      transform: scale(0.975);
+    }
+
+    /* Related music videos carousel — rounded thumbnails, calm hover surface, frosted arrows */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="carousel-scroller"] [data-encore-id="card"] {
+      border-radius: 10px !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="carousel-scroller"] [data-encore-id="card"]:hover {
+      background-color: rgba(255, 255, 255, 0.048) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.055) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="video-card-image"]) {
+      border-radius: 9px !important;
+      overflow: hidden !important;
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="video-card-image"] {
+      border-radius: 9px !important;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-encore-id="card"]:hover [data-testid="video-card-image"] {
+      transform: scale(1.03);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] :is(
+      [data-testid="carousel-previous-button"],
+      [data-testid="carousel-next-button"]
+    ) {
+      background-color: rgba(16, 16, 20, 0.88) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.13),
+        0 6px 18px rgba(0, 0, 0, 0.56) !important;
+      backdrop-filter: blur(10px);
+      transition: background-color 150ms ease, transform 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] :is(
+      [data-testid="carousel-previous-button"],
+      [data-testid="carousel-next-button"]
+    ):hover {
+      background-color: rgba(28, 28, 34, 0.96) !important;
+      transform: scale(1.06);
+    }
+
+    /* About the Artist card — unified smoked obsidian surface + seamless photo-to-bio fade */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) {
+      background-color: transparent !important;
+      border-radius: 14px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="npv-artist-bio-button"] {
+      border-radius: 14px !important;
+      overflow: hidden !important;
+      background-color: rgba(255, 255, 255, 0.036) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.068),
+        inset 0 1px 0 rgba(255, 255, 255, 0.075),
+        0 10px 26px rgba(0, 0, 0, 0.32) !important;
+      transition: background-color 170ms ease, box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="npv-artist-bio-button"]:hover {
+      background-color: rgba(255, 255, 255, 0.052) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+        inset 0 1px 0 rgba(255, 255, 255, 0.10),
+        0 12px 30px rgba(0, 0, 0, 0.38) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="npv-artist-bio-button"] > div > div:first-child {
+      position: relative;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="npv-artist-bio-button"] > div > div:first-child::after {
+      content: '';
+      position: absolute;
+      inset: auto 0 0 0;
+      height: 54%;
+      background: linear-gradient(180deg, transparent 0%, rgba(20, 20, 24, 0.96) 100%);
+      pointer-events: none;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="npv-artist-bio-button"] > div > div:last-child {
+      background-color: transparent !important;
+      background-image: linear-gradient(180deg, rgba(20, 20, 24, 0.96) 0%, transparent 18px) !important;
+    }
+
+    /* Credits, Merch & Next-in-Queue cards — consistent smoked obsidian elevation */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section,
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) ~ div:has([data-testid="offer-name"]) {
+      border-radius: 14px !important;
+      background-color: rgba(255, 255, 255, 0.036) !important;
+      background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.022) 0%, transparent 48%) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.068),
+        inset 0 1px 0 rgba(255, 255, 255, 0.075),
+        0 8px 22px rgba(0, 0, 0, 0.28) !important;
+    }
+
+    /* Lyrics preview card in Audio mode — keep Spotify's album tint, unify 14px card edge */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-testid="lyrics-npv-section"] {
+      border-radius: 14px !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.085),
+        inset 0 1px 0 rgba(255, 255, 255, 0.095),
+        0 8px 22px rgba(0, 0, 0, 0.30) !important;
+    }
+
+    /* Merch thumbnails rounded cleanly to match Queue artwork */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) ~ div:has([data-testid="offer-name"]) img {
+      border-radius: 7px !important;
+    }
+
+    /* Secondary pill buttons (Sledovat) inside NPV cards */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button[data-encore-id="buttonSecondary"] {
+      background-color: rgba(255, 255, 255, 0.035) !important;
+      border-color: rgba(255, 255, 255, 0.22) !important;
+      transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button[data-encore-id="buttonSecondary"]:hover {
+      background-color: rgba(255, 255, 255, 0.09) !important;
+      border-color: rgba(255, 255, 255, 0.42) !important;
+    }
+
+    /* Mini Next-in-Queue track row inside NPV — match Queue artwork & hover feel */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section div:has(> img[data-testid="entity-image"]),
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section div:has(> div > img[data-testid="entity-image"]) {
+      border-radius: 7px !important;
+      overflow: hidden !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section img[data-testid="entity-image"] {
+      border-radius: 7px !important;
     }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
@@ -4685,6 +4981,38 @@
     mountFrame = requestAnimationFrame(syncDom);
   }
 
+  function findRightSidebarHost() {
+    const legacy = document.querySelector('.Root__right-sidebar');
+    if (legacy) return legacy;
+    const panel = document.querySelector('#Desktop_PanelContainer_Id');
+    if (panel) {
+      let cur = panel.parentElement;
+      for (let d = 0; cur && d < 8; d++) {
+        try {
+          if ((getComputedStyle(cur).gridArea || '').startsWith('right-sidebar')) {
+            return cur;
+          }
+        } catch {
+          break;
+        }
+        cur = cur.parentElement;
+      }
+      return panel.parentElement || panel;
+    }
+    const rootGrid = document.querySelector('#main > div > div');
+    if (rootGrid) {
+      for (let i = 0; i < rootGrid.children.length; i++) {
+        const ch = rootGrid.children[i];
+        try {
+          if ((getComputedStyle(ch).gridArea || '').startsWith('right-sidebar')) {
+            return ch;
+          }
+        } catch {}
+      }
+    }
+    return null;
+  }
+
   const observer = new MutationObserver(() => {
     if (document.hidden || observerCheckFrame) return;
     observerCheckFrame = requestAnimationFrame(() => {
@@ -4694,7 +5022,7 @@
         ((observedBarEl && !observedBarEl.isConnected) ||
           (observedNavEl && !observedNavEl.isConnected) ||
           (observedRightSidebarEl && !observedRightSidebarEl.isConnected) ||
-          (!observedRightSidebarEl && document.querySelector('.Root__right-sidebar')))
+          (!observedRightSidebarEl && findRightSidebarHost()))
       ) {
         updateObserverTargets(null);
         scheduleDomSync();
@@ -4733,8 +5061,11 @@
       document.querySelector('#global-nav-bar') ||
       (home && home.parentElement) ||
       null;
-    const rightSidebar = document.querySelector('.Root__right-sidebar');
-    const topContainer = document.querySelector('.Root__top-container');
+    const rightSidebar = findRightSidebarHost();
+    const topContainer =
+      (rightSidebar && rightSidebar.parentElement) ||
+      document.querySelector('.Root__top-container') ||
+      document.querySelector('#main > div > div');
     const needsCoreAdApis =
       apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
     const readyForNarrow =
