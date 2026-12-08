@@ -737,6 +737,17 @@
   queueAmbientLayerB.dataset.active = 'false';
   queueAmbientWrap.append(queueAmbientLayerA, queueAmbientLayerB);
 
+  const libraryAmbientWrap = document.createElement('div');
+  libraryAmbientWrap.className = 'tempo-sp-library-ambient';
+  libraryAmbientWrap.setAttribute('aria-hidden', 'true');
+  const libraryAmbientLayerA = document.createElement('div');
+  libraryAmbientLayerA.className = 'tempo-sp-library-ambient-layer';
+  libraryAmbientLayerA.dataset.active = 'true';
+  const libraryAmbientLayerB = document.createElement('div');
+  libraryAmbientLayerB.className = 'tempo-sp-library-ambient-layer';
+  libraryAmbientLayerB.dataset.active = 'false';
+  libraryAmbientWrap.append(libraryAmbientLayerA, libraryAmbientLayerB);
+
   const ambientState = {
     canvas: null,
     ctx: null,
@@ -804,6 +815,18 @@
     );
   }
 
+  function buildLibraryAmbientGradient(palette) {
+    const c1 = palette.ambient1Rgb;
+    const c2 = palette.ambient2Rgb;
+    const topOp = palette.isNeutral ? 0.115 : 0.205;
+    const topMid = palette.isNeutral ? 0.045 : 0.08;
+    const sideOp = palette.isNeutral ? 0.055 : 0.105;
+    return (
+      `radial-gradient(ellipse 115% 30% at 18% 0%, rgba(${c1}, ${topOp}) 0%, rgba(${c1}, ${topMid}) 48%, transparent 78%), ` +
+      `radial-gradient(ellipse 82% 24% at 84% 6%, rgba(${c2}, ${sideOp}) 0%, transparent 72%)`
+    );
+  }
+
   function applySpotifyPalette(palette) {
     const pal = palette || DEFAULT_NEUTRAL_PALETTE;
     const key = `${pal.accent}|${pal.ambient1Rgb}|${pal.ambient2Rgb}`;
@@ -823,6 +846,7 @@
     const nextBg = buildAmbientLayerGradient(pal);
     const nextNavBg = buildNavAmbientGradient(pal);
     const nextQueueBg = buildQueueAmbientGradient(pal);
+    const nextLibraryBg = buildLibraryAmbientGradient(pal);
     const nextIdx = ambientState.activeLayerIndex === 0 ? 1 : 0;
     const incoming = nextIdx === 0 ? ambientLayerA : ambientLayerB;
     const outgoing = nextIdx === 0 ? ambientLayerB : ambientLayerA;
@@ -830,10 +854,13 @@
     const navOutgoing = nextIdx === 0 ? navAmbientLayerB : navAmbientLayerA;
     const queueIncoming = nextIdx === 0 ? queueAmbientLayerA : queueAmbientLayerB;
     const queueOutgoing = nextIdx === 0 ? queueAmbientLayerB : queueAmbientLayerA;
+    const libraryIncoming = nextIdx === 0 ? libraryAmbientLayerA : libraryAmbientLayerB;
+    const libraryOutgoing = nextIdx === 0 ? libraryAmbientLayerB : libraryAmbientLayerA;
 
     incoming.style.backgroundImage = nextBg;
     navIncoming.style.backgroundImage = nextNavBg;
     queueIncoming.style.backgroundImage = nextQueueBg;
+    libraryIncoming.style.backgroundImage = nextLibraryBg;
     // Commit paint before crossfade when supported
     requestAnimationFrame(() => {
       incoming.dataset.active = 'true';
@@ -842,6 +869,8 @@
       navOutgoing.dataset.active = 'false';
       queueIncoming.dataset.active = 'true';
       queueOutgoing.dataset.active = 'false';
+      libraryIncoming.dataset.active = 'true';
+      libraryOutgoing.dataset.active = 'false';
       ambientState.activeLayerIndex = nextIdx;
     });
   }
@@ -1089,13 +1118,33 @@
     }
   }
 
+  function ensureLibraryAmbientMounted() {
+    const shell = document.querySelector('#Desktop_LeftSidebar_Id > nav > div');
+    if (!shell) {
+      if (libraryAmbientWrap.isConnected) libraryAmbientWrap.remove();
+      return;
+    }
+    if (libraryAmbientWrap.parentElement !== shell) {
+      shell.prepend(libraryAmbientWrap);
+    }
+    const activeLibLayer =
+      ambientState.activeLayerIndex === 0 ? libraryAmbientLayerA : libraryAmbientLayerB;
+    if (!activeLibLayer.style.backgroundImage) {
+      activeLibLayer.style.backgroundImage = buildLibraryAmbientGradient(
+        ambientState.currentPalette || DEFAULT_NEUTRAL_PALETTE,
+      );
+    }
+  }
+
   function syncAmbientState() {
     ambientWrap.hidden = !prefs.animEnabled;
     navAmbientWrap.hidden = !prefs.animEnabled;
     queueAmbientWrap.hidden = !prefs.animEnabled;
+    libraryAmbientWrap.hidden = !prefs.animEnabled;
     if (prefs.animEnabled) {
       ensureNavAmbientMounted();
       ensureQueueAmbientMounted();
+      ensureLibraryAmbientMounted();
       const bar = document.querySelector('[data-testid="now-playing-bar"]');
       if (bar) {
         ensureAmbientMounted(bar);
@@ -3290,6 +3339,247 @@
       border-radius: 7px !important;
     }
 
+    /* Refined Modern Left Sidebar — Your Library (Tvoje knihovna)
+       (Deep obsidian navigation rail mirroring the top bar & right panels:
+       quiet top album-color ambient wash, machined smoked controls, clean
+       filter chips, calm airy rows preserving circular artist avatars — zero AI neon) */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id > nav > div {
+      position: relative !important;
+      isolation: isolate;
+      overflow: hidden !important;
+      border-radius: 12px !important;
+      background-color: #0d0d10 !important;
+      background-image: none !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.048),
+        inset 0 1px 0 rgba(255, 255, 255, 0.065) !important;
+    }
+
+    .tempo-sp-library-ambient {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      overflow: hidden;
+      pointer-events: none;
+      contain: strict;
+    }
+
+    html[data-tempo-anim="off"] .tempo-sp-library-ambient,
+    .tempo-sp-library-ambient[hidden] {
+      display: none !important;
+    }
+
+    .tempo-sp-library-ambient::after {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        rgba(var(--tempo-sp-ambient-1-rgb), 0.30) 0%,
+        rgba(var(--tempo-sp-ambient-2-rgb), 0.16) 54%,
+        rgba(255, 255, 255, 0.035) 100%
+      );
+      pointer-events: none;
+    }
+
+    .tempo-sp-library-ambient-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transform: translateZ(0);
+      will-change: opacity;
+      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .tempo-sp-library-ambient-layer[data-active="true"] {
+      opacity: 1;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX {
+      background-color: transparent !important;
+      background-image: none !important;
+    }
+
+    /* Subtle hairline separating Library header + filter pills from scroll list */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX > div:first-child {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+      padding-bottom: 4px;
+    }
+
+    /* Header title, + Vytvořit smoked pill, expand/collapse button */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header h1 {
+      font-size: 15px !important;
+      font-weight: 650 !important;
+      letter-spacing: -0.015em !important;
+      color: #f3f3f6 !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span) {
+      border-radius: 9999px !important;
+      background-color: rgba(255, 255, 255, 0.062) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.088),
+        inset 0 1px 0 rgba(255, 255, 255, 0.075),
+        0 3px 10px rgba(0, 0, 0, 0.24) !important;
+      color: rgba(245, 245, 247, 0.92) !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span):hover {
+      background-color: rgba(255, 255, 255, 0.112) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.155),
+        inset 0 1px 0 rgba(255, 255, 255, 0.11),
+        0 5px 14px rgba(0, 0, 0, 0.32) !important;
+      color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span):active {
+      transform: scale(0.97);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button[data-encore-id="buttonTertiary"] {
+      color: rgba(255, 255, 255, 0.6) !important;
+      transition: background-color 150ms ease, color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button[data-encore-id="buttonTertiary"]:hover {
+      background-color: rgba(255, 255, 255, 0.085) !important;
+      color: #ffffff !important;
+    }
+
+    /* Filter chips (Playlisty / Podcasty / Alba / Umělci) — smoked obsidian pills */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="chip"] > span {
+      background-color: rgba(255, 255, 255, 0.056) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.072),
+        inset 0 1px 0 rgba(255, 255, 255, 0.055) !important;
+      color: rgba(242, 242, 246, 0.86) !important;
+      transition: background-color 150ms ease, box-shadow 150ms ease, color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="chip"]:hover > span {
+      background-color: rgba(255, 255, 255, 0.105) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.13),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+      color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="chip"][aria-checked="true"] > span {
+      background-color: #f3f3f6 !important;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.34) !important;
+      color: #0d0d10 !important;
+    }
+
+    /* Library inline search & sort controls */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX input[role="searchbox"] {
+      border-radius: 8px !important;
+      background-color: rgba(255, 255, 255, 0.062) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.095) !important;
+      color: #f5f5f7 !important;
+      transition: background-color 160ms ease, box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX input[role="searchbox"]:focus {
+      background-color: rgba(14, 14, 18, 0.92) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.42),
+        0 0 0 2.5px rgba(var(--tempo-sp-accent-rgb), 0.09) !important;
+      outline: none !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-testid="expand-button"] {
+      color: rgba(255, 255, 255, 0.62) !important;
+      transition: background-color 150ms ease, color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-testid="expand-button"]:hover {
+      background-color: rgba(255, 255, 255, 0.085) !important;
+      color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX button[role="combobox"] {
+      color: rgba(255, 255, 255, 0.64) !important;
+      transition: color 150ms ease, background-color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX button[role="combobox"]:hover {
+      color: #ffffff !important;
+    }
+
+    /* Calm, airy library rows — borderless at rest, subtle obsidian surface on hover/selected */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] {
+      border-radius: 10px !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:hover {
+      background-color: rgba(255, 255, 255, 0.052) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.048) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:is([aria-selected="true"], [aria-current="page"], :has([aria-current="page"])) {
+      background-color: rgba(255, 255, 255, 0.075) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.078),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    }
+
+    /* Artwork rounding: 7px ONLY on non-artist rows so circular 50% artist avatars stay circular! */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has([id*="spotify:artist:"])) div:has(> img[data-testid="entity-image"]) {
+      border-radius: 7px !important;
+      overflow: hidden !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] div:has(> img[data-testid="entity-image"]) {
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] img[data-testid="entity-image"] {
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:hover img[data-testid="entity-image"] {
+      transform: scale(1.035);
+    }
+
+    /* Refine empty-playlist square icon placeholders (replace flat #282828 with smoked obsidian) */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has(img)) [class*="header-side-flex"] > div > div {
+      border-radius: 7px !important;
+      overflow: hidden !important;
+      background-color: rgba(255, 255, 255, 0.052) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+        0 3px 10px rgba(0, 0, 0, 0.34) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has(img)) [class*="header-side-flex"] > div > div > div {
+      background-color: transparent !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [id^="listrow-title-"] {
+      letter-spacing: -0.008em;
+    }
+
+    /* Thin refined scrollbar inside Your Library */
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .os-scrollbar-vertical {
+      width: 6px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .os-scrollbar-handle {
+      background-color: rgba(255, 255, 255, 0.14) !important;
+      border-radius: 9999px !important;
+      transition: background-color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .os-scrollbar-handle:hover {
+      background-color: rgba(255, 255, 255, 0.28) !important;
+    }
+
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
     #tempo-spotify-dialog {
       position: fixed;
@@ -4298,6 +4588,7 @@
       .tempo-sp-ambient-layer,
       .tempo-sp-nav-ambient-layer,
       .tempo-sp-queue-ambient-layer,
+      .tempo-sp-library-ambient-layer,
       .tempo-sp-tooltip,
       .tempo-sp-scrub-sheen,
       .tempo-sp-hover-caret,
@@ -5048,6 +5339,7 @@
       }
       if (prefs.animEnabled) {
         if (!navAmbientWrap.isConnected) ensureNavAmbientMounted();
+        if (!libraryAmbientWrap.isConnected) ensureLibraryAmbientMounted();
         ensureQueueAmbientMounted();
       }
       checkTrackTransition(bar);
@@ -5124,6 +5416,7 @@
     if (prefs.animEnabled) {
       ensureNavAmbientMounted();
       ensureQueueAmbientMounted();
+      ensureLibraryAmbientMounted();
     }
     if (prefs.adBlockEnabled) silenceDomAdCards();
     const bar = document.querySelector('[data-testid="now-playing-bar"]');
