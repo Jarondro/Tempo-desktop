@@ -136,9 +136,6 @@ function hasQueueCounterpart(videoId?: string): boolean {
 }
 
 const TOGGLE_CLASS = 'tempo-av-toggle';
-const BAR_SELECTOR =
-  'ytmusic-app-layout > :is(ytmusic-player-bar, ytmusic-miniplayer)[data-tempo-player], ' +
-  'ytmusic-app-layout > :is(ytmusic-player-bar, ytmusic-miniplayer:has(> .ytMusicMiniPlayerMiddleSection))';
 
 function safeTranslate(key: string, fallback: string): string {
   try {
@@ -150,7 +147,17 @@ function safeTranslate(key: string, fallback: string): string {
 }
 
 function getActiveBar(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(BAR_SELECTOR);
+  const layout = document.querySelector<HTMLElement>('ytmusic-app-layout');
+  if (!layout) return null;
+  const active = layout.querySelector<HTMLElement>(
+    ':scope > ytmusic-player-bar[data-tempo-player], :scope > ytmusic-miniplayer[data-tempo-player]',
+  );
+  if (active) return active;
+  const classic = layout.querySelector<HTMLElement>(':scope > ytmusic-player-bar');
+  if (classic) return classic;
+  const mini = layout.querySelector<HTMLElement>(':scope > ytmusic-miniplayer');
+  if (mini?.querySelector(':scope > .ytMusicMiniPlayerMiddleSection')) return mini;
+  return null;
 }
 
 function getMountPoint(bar: HTMLElement): {
@@ -233,9 +240,14 @@ export function mountTempoAvToggle() {
         pointerId: number;
         startX: number;
         startProgress: number;
+        halfWidth: number;
+        isRtl: boolean;
         dragging: boolean;
       }
     | undefined;
+  let lastAvPos = '';
+  let dragFrame: number | null = null;
+  let pendingDragX = 0;
 
   const stopBarBubble = (event: Event) => {
     event.stopPropagation();
@@ -527,7 +539,11 @@ export function mountTempoAvToggle() {
     videoBtn.disabled = !state.canSelectVideo;
 
     if (!gesture?.dragging) {
-      toggle.style.setProperty('--tempo-av-pos', state.mode === 'video' ? '1' : '0');
+      const nextPos = state.mode === 'video' ? '1' : '0';
+      if (lastAvPos !== nextPos) {
+        lastAvPos = nextPos;
+        toggle.style.setProperty('--tempo-av-pos', nextPos);
+      }
     }
   };
 
@@ -547,10 +563,25 @@ export function mountTempoAvToggle() {
       pointerId: event.pointerId,
       startX: event.clientX,
       startProgress: state.mode === 'video' ? 1 : 0,
+      halfWidth: Math.max(24, toggle.getBoundingClientRect().width / 2),
+      isRtl: getComputedStyle(toggle).direction === 'rtl',
       dragging: false,
     };
     suppressNextClick = false;
   });
+
+  const flushDrag = () => {
+    dragFrame = null;
+    if (!gesture || !gesture.dragging) return;
+    const dx = pendingDragX - gesture.startX;
+    const delta = (gesture.isRtl ? -dx : dx) / gesture.halfWidth;
+    const nextProgress = Math.max(0, Math.min(1, gesture.startProgress + delta));
+    const nextPos = nextProgress.toFixed(4);
+    if (lastAvPos !== nextPos) {
+      lastAvPos = nextPos;
+      toggle.style.setProperty('--tempo-av-pos', nextPos);
+    }
+  };
 
   window.addEventListener('pointermove', (event) => {
     if (!gesture || gesture.pointerId !== event.pointerId) return;
@@ -567,15 +598,19 @@ export function mountTempoAvToggle() {
       }
     }
 
-    const halfWidth = Math.max(24, toggle.getBoundingClientRect().width / 2);
-    const isRtl = getComputedStyle(toggle).direction === 'rtl';
-    const delta = (isRtl ? -dx : dx) / halfWidth;
-    const nextProgress = Math.max(0, Math.min(1, gesture.startProgress + delta));
-    toggle.style.setProperty('--tempo-av-pos', String(nextProgress));
-  });
+    pendingDragX = event.clientX;
+    if (dragFrame === null) {
+      dragFrame = requestAnimationFrame(flushDrag);
+    }
+  }, { passive: true });
 
   const finishGesture = (event: PointerEvent, commit: boolean) => {
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (dragFrame !== null) {
+      cancelAnimationFrame(dragFrame);
+      dragFrame = null;
+      flushDrag();
+    }
     const { dragging } = gesture;
     gesture = undefined;
     if (!dragging) return;

@@ -279,21 +279,56 @@ const migrations = {
   },
 };
 
-export const store = new Store({
-  defaults: {
-    ...defaults,
-    // README: 'plugin' uses deepmerge to populate the default values, so it is not necessary to include it here
+type StoreInstance = InstanceType<typeof Store>;
+
+let storeInstance: StoreInstance | null = null;
+
+function ensureStore(): StoreInstance {
+  if (storeInstance) return storeInstance;
+
+  const instance = new Store({
+    defaults: {
+      ...defaults,
+      // README: 'plugin' uses deepmerge to populate the default values, so it is not necessary to include it here
+    },
+    clearInvalidConfig: false,
+    migrations,
+  });
+
+  if (!instance.get('tempoRemoveUpgradeButtonDefaultApplied')) {
+    instance.set('options.removeUpgradeButton', true);
+    instance.set('tempoRemoveUpgradeButtonDefaultApplied', true);
+  }
+
+  if (!instance.get('tempoAlwaysOnTopResetApplied')) {
+    instance.set('options.alwaysOnTop', false);
+    instance.set('tempoAlwaysOnTopResetApplied', true);
+  }
+
+  if (!instance.get('tempoAutoAppIconDefaultApplied')) {
+    if (instance.get('options.appIcon') === 'tempo') {
+      instance.set('options.appIcon', 'auto');
+    }
+    instance.set('tempoAutoAppIconDefaultApplied', true);
+  }
+
+  storeInstance = instance;
+  return instance;
+}
+
+export const store: StoreInstance = new Proxy({} as StoreInstance, {
+  get(_target, prop) {
+    const instance = ensureStore();
+    const value: unknown = Reflect.get(instance as object, prop, instance);
+    return typeof value === 'function'
+      ? (value as (...args: unknown[]) => unknown).bind(instance)
+      : value;
   },
-  clearInvalidConfig: false,
-  migrations,
+  set(_target, prop, value) {
+    const instance = ensureStore();
+    return Reflect.set(instance as object, prop, value, instance);
+  },
+  has(_target, prop) {
+    return Reflect.has(ensureStore() as object, prop);
+  },
 });
-
-if (!store.get('tempoRemoveUpgradeButtonDefaultApplied')) {
-  store.set('options.removeUpgradeButton', true);
-  store.set('tempoRemoveUpgradeButtonDefaultApplied', true);
-}
-
-if (!store.get('tempoAlwaysOnTopResetApplied')) {
-  store.set('options.alwaysOnTop', false);
-  store.set('tempoAlwaysOnTopResetApplied', true);
-}

@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tempo Desktop · Spotify</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070709;
+        color: #f4f4f6;
+        font: 400 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+        user-select: none;
+      }
+
+      #tempo-titlebar {
+        display: none;
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 32px;
+        padding: 0 144px 0 12px;
+        align-items: center;
+        background: #070709;
+        -webkit-app-region: drag;
+        z-index: 10;
+      }
+
+      html[data-titlebar='1'] #tempo-titlebar {
+        display: flex;
+      }
+
+      #tempo-stage {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 48px 24px 28px;
+        background:
+          radial-gradient(ellipse 64% 46% at 50% 18%, rgba(30, 215, 96, 0.085) 0%, transparent 72%),
+          #070709;
+      }
+
+      html[data-titlebar='1'] #tempo-stage {
+        top: 32px;
+        padding-top: 24px;
+      }
+
+      /* Loading state */
+      .tempo-loading {
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        text-align: center;
+      }
+
+      .tempo-loading[data-active='true'] {
+        display: flex;
+      }
+
+      .tempo-spinner {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(255, 255, 255, 0.12);
+        border-top-color: #1ed760;
+        animation: tempo-spin 0.85s linear infinite;
+      }
+
+      @keyframes tempo-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .tempo-loading-text {
+        font-size: 13.5px;
+        color: rgba(255, 255, 255, 0.72);
+      }
+
+      /* Missing / Microsoft Store / Error card */
+      .tempo-card {
+        display: none;
+        flex-direction: column;
+        width: 100%;
+        max-width: 548px;
+        padding: 28px 28px 24px;
+        border-radius: 16px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        background:
+          radial-gradient(ellipse 90% 42% at 50% 0%, rgba(30, 215, 96, 0.11) 0%, transparent 70%),
+          rgba(16, 16, 20, 0.96);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+      }
+
+      .tempo-card[data-active='true'] {
+        display: flex;
+      }
+
+      .tempo-card-head {
+        margin-bottom: 12px;
+      }
+
+      .tempo-card-title {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        color: #ffffff;
+        line-height: 1.25;
+      }
+
+      .tempo-card-desc {
+        margin: 0 0 14px;
+        font-size: 13.5px;
+        color: rgba(255, 255, 255, 0.78);
+        line-height: 1.5;
+      }
+
+      .tempo-url-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 10px 13px;
+        margin-bottom: 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(30, 215, 96, 0.24);
+        background: rgba(30, 215, 96, 0.06);
+        color: #5ee68d;
+        font: 600 13px/1.3 "Segoe UI", system-ui, sans-serif;
+        text-align: left;
+        text-decoration: none;
+        cursor: pointer;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          color 140ms ease;
+      }
+
+      .tempo-url-box:hover {
+        background: rgba(30, 215, 96, 0.13);
+        border-color: rgba(30, 215, 96, 0.45);
+        color: #8bf3ae;
+      }
+
+      .tempo-url-box[hidden] {
+        display: none;
+      }
+
+      .tempo-url-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tempo-url-ext {
+        flex: none;
+        font-size: 12px;
+        opacity: 0.85;
+      }
+
+      .tempo-store-note {
+        margin: 0 0 20px;
+        padding: 11px 13px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.035);
+        font-size: 12.5px;
+        line-height: 1.48;
+        color: rgba(255, 255, 255, 0.72);
+      }
+
+      .tempo-store-note strong {
+        color: #ffffff;
+        font-weight: 600;
+      }
+
+      .tempo-store-note[hidden] {
+        display: none;
+      }
+
+      .tempo-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .tempo-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        height: 36px;
+        padding: 0 15px;
+        border-radius: 9px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f4f4f6;
+        font: 600 13px/1 "Segoe UI", system-ui, sans-serif;
+        cursor: pointer;
+        transition:
+          background-color 140ms ease,
+          border-color 140ms ease,
+          transform 120ms ease;
+      }
+
+      .tempo-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(255, 255, 255, 0.18);
+      }
+
+      .tempo-btn:active {
+        transform: scale(0.97);
+      }
+
+      .tempo-btn--primary {
+        background: #1ed760;
+        border-color: transparent;
+        color: #09120c;
+      }
+
+      .tempo-btn--primary:hover {
+        background: #2ae26c;
+        border-color: transparent;
+      }
+
+      .tempo-btn--ghost {
+        margin-left: auto;
+        background: transparent;
+        border-color: rgba(255, 255, 255, 0.09);
+        color: rgba(255, 255, 255, 0.76);
+      }
+
+      .tempo-btn--ghost:hover {
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+      }
+
+      .tempo-btn[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header id="tempo-titlebar"></header>
+
+    <main id="tempo-stage">
+      <section id="tempo-loading" class="tempo-loading" data-active="false">
+        <div class="tempo-spinner" aria-hidden="true"></div>
+        <div class="tempo-loading-text">Spouštím Spotify…</div>
+        <button id="btn-loading-ytm" type="button" class="tempo-btn tempo-btn--ghost" style="margin-left: 0">
+          Zpět do YouTube Music
+        </button>
+      </section>
+
+      <section id="tempo-card" class="tempo-card" data-active="false">
+        <div class="tempo-card-head">
+          <h1 id="card-title" class="tempo-card-title">Chybí aplikace Spotify pro Windows</h1>
+        </div>
+
+        <p id="card-desc" class="tempo-card-desc"></p>
+
+        <button id="btn-url" type="button" class="tempo-url-box">
+          <span class="tempo-url-text">https://www.spotify.com/cz/download/windows/</span>
+          <span class="tempo-url-ext">↗</span>
+        </button>
+
+        <div id="card-note" class="tempo-store-note">
+          <strong>Nestahuj z Microsoft Storu</strong> — na otevřené stránce klikni na tlačítko
+          <strong>„Stáhnout přímo ze Spotify“</strong>.
+        </div>
+
+        <div class="tempo-actions">
+          <button id="btn-download" type="button" class="tempo-btn tempo-btn--primary">
+            Stáhnout přímo ze Spotify
+          </button>
+          <button id="btn-ytm" type="button" class="tempo-btn tempo-btn--ghost">
+            Zpět do YouTube Music
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      if (new URLSearchParams(location.search).get('titlebar') === '1') {
+        document.documentElement.setAttribute('data-titlebar', '1');
+      }
+
+      const controls = window.tempoSpotifyControls;
+      const loadingEl = document.getElementById('tempo-loading');
+      const cardEl = document.getElementById('tempo-card');
+      const titleEl = document.getElementById('card-title');
+      const descEl = document.getElementById('card-desc');
+      const urlBtn = document.getElementById('btn-url');
+      const noteEl = document.getElementById('card-note');
+      const downloadBtn = document.getElementById('btn-download');
+      const ytmBtn = document.getElementById('btn-ytm');
+      const loadingYtmBtn = document.getElementById('btn-loading-ytm');
+
+      let currentStatus = 'loading';
+
+      function applyState(state) {
+        if (!state) return;
+        const status = state.status || 'loading';
+        currentStatus = status;
+
+        if (status === 'ready') {
+          loadingEl.dataset.active = 'false';
+          cardEl.dataset.active = 'false';
+          return;
+        }
+
+        if (status === 'loading') {
+          loadingEl.dataset.active = 'true';
+          cardEl.dataset.active = 'false';
+          return;
+        }
+
+        loadingEl.dataset.active = 'false';
+        cardEl.dataset.active = 'true';
+
+        if (status === 'store') {
+          titleEl.textContent = 'Máš verzi Spotify z Microsoft Storu';
+          descEl.textContent =
+            'Verze z Microsoft Storu v Tempu nefunguje. Odinstaluj ji prosím a pro správnou funkčnost si nainstaluj klasickou verzi přímo z webu Spotify:';
+          urlBtn.hidden = false;
+          noteEl.hidden = false;
+          downloadBtn.hidden = false;
+        } else if (status === 'missing') {
+          titleEl.textContent = 'Chybí aplikace Spotify pro Windows';
+          descEl.textContent =
+            'Pro funkčnost Spotify v Tempu musíš mít v počítači nainstalovanou desktopovou verzi přímo ze Spotify:';
+          urlBtn.hidden = false;
+          noteEl.hidden = false;
+          downloadBtn.hidden = false;
+        } else {
+          titleEl.textContent = 'Spotify se nepodařilo spustit';
+          descEl.textContent =
+            'Nativní aplikaci Spotify se nepodařilo připojit. Zkontroluj, zda máš nainstalovanou verzi přímo z oficiálního webu Spotify:';
+          urlBtn.hidden = false;
+          noteEl.hidden = false;
+          downloadBtn.hidden = false;
+        }
+      }
+
+      const openDownload = () => {
+        if (controls && typeof controls.openDownload === 'function') {
+          controls.openDownload();
+        }
+      };
+
+      urlBtn.addEventListener('click', openDownload);
+      downloadBtn.addEventListener('click', openDownload);
+      ytmBtn.addEventListener('click', () => controls && controls.returnToYouTubeMusic());
+      loadingYtmBtn.addEventListener('click', () => controls && controls.returnToYouTubeMusic());
+
+      // Automatically detect newly installed Spotify when the user returns to the Tempo window.
+      window.addEventListener('focus', () => {
+        if (
+          controls &&
+          typeof controls.retry === 'function' &&
+          (currentStatus === 'missing' || currentStatus === 'store')
+        ) {
+          controls.retry();
+        }
+      });
+
+      if (controls) {
+        controls.onState(applyState);
+        controls.getState().then(applyState).catch(() => {});
+      }
+    </script>
+  </body>
+</html>

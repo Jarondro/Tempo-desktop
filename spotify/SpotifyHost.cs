@@ -5,31 +5,99 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
 
 internal sealed class SpotifyHost : Form
 {
-    private const string SpotifyUrl = "https://open.spotify.com/";
-    private static readonly Color Background = Color.FromArgb(19, 19, 21);
-    private static readonly Color Surface = Color.FromArgb(29, 29, 32);
+    private const string SpotifyDownloadUrl = "https://www.spotify.com/cz/download/windows/";
+    private static readonly Color PureBlack = Color.Black;
+    private static readonly Color Background = Color.FromArgb(14, 14, 17);
+    private static readonly Color Surface = Color.FromArgb(29, 29, 34);
+
     private readonly IntPtr parent;
-    private readonly string profile;
     private readonly int header;
-    private readonly WebView2 player = new WebView2();
-    private readonly Label status = new Label();
+    private readonly string nativeSpotifyExe;
+    private readonly NativePatchOptions patchOptions;
+
+    private sealed class NativeHostPanel : Panel
+    {
+        private const int WM_SETFOCUS = 0x0007;
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int WM_PARENTNOTIFY = 0x0210;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_RBUTTONDOWN = 0x0204;
+        private const int MA_ACTIVATE = 1;
+        private const int WS_EX_CONTROLPARENT = 0x00010000;
+
+        public Action<bool> OnRequestFocus;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_CONTROLPARENT;
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                var handler = OnRequestFocus;
+                if (handler != null) handler(true);
+                m.Result = new IntPtr(MA_ACTIVATE);
+                return;
+            }
+            if (m.Msg == WM_SETFOCUS)
+            {
+                var handler = OnRequestFocus;
+                if (handler != null) handler(false);
+                return;
+            }
+            if (m.Msg == WM_PARENTNOTIFY)
+            {
+                int childMsg = m.WParam.ToInt32() & 0xFFFF;
+                if (childMsg == WM_LBUTTONDOWN || childMsg == WM_RBUTTONDOWN)
+                {
+                    var handler = OnRequestFocus;
+                    if (handler != null) handler(true);
+                }
+            }
+            base.WndProc(ref m);
+        }
+    }
+
+    private readonly NativeHostPanel nativeHost = new NativeHostPanel();
+    private readonly Panel fallbackTopBar = new Panel();
+    private readonly LinkLabel status = new LinkLabel();
     private readonly ToolTip tips = new ToolTip();
     private readonly FlowLayoutPanel recovery = new FlowLayoutPanel();
     private readonly System.Windows.Forms.Timer follow = new System.Windows.Forms.Timer();
-    private CoreWebView2Environment environment;
+    private readonly NativeSpotifyController nativeController = new NativeSpotifyController();
+
+    private Button retryButton;
+    private Button downloadButton;
     private bool initialized;
+    private bool initializing;
+    private bool closingHost;
     private bool wasVisible;
     private bool wasForeground;
+    private bool wasMouseDown;
     private int focusRetryTicks;
-    private Uri spotifyPage = new Uri(SpotifyUrl);
+    private long lastAutoFocusMs;
+    private long attachedAtMs = -1;
+    private bool initialSpotifyTrimDone;
+    private long hiddenSinceMs = -1;
+    private long lastHiddenTrimMs = -1;
+    private int trimBusy;
+    private readonly Stopwatch focusClock = Stopwatch.StartNew();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct { public int X, Y; }
 
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr window);
@@ -42,13 +110,19 @@ internal sealed class SpotifyHost : Form
     [DllImport("user32.dll")]
     private static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr window, out Rect bounds);
     [DllImport("user32.dll")]
-    private static extern bool GetClientRect(IntPtr window, out Rect bounds);
+    private static extern bool GetCursorPos(out PointStruct pt);
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr window, int nCmdShow);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetParent(IntPtr child, IntPtr parent);
     [DllImport("user32.dll")]
@@ -58,17 +132,49 @@ internal sealed class SpotifyHost : Form
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
 
+    private const int SW_HIDE = 0;
+    private const int SW_SHOWNA = 8;
+    private const int VK_LBUTTON = 0x01;
+    private const int WM_SETFOCUS = 0x0007;
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_ACTIVATE = 1;
+    private const long WS_EX_CONTROLPARENT = 0x00010000L;
+
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length >= 2 && string.Equals(args[0], "--trim-pids", StringComparison.Ordinal))
+        {
+            NativeSpotifyController.TrimProcessIds(args[1]);
+            return;
+        }
+
+        if (args.Length >= 2 && string.Equals(args[0], "--sync-native-ui", StringComparison.Ordinal))
+        {
+            var exe = NativeSpotifyController.FindSpotifyExecutable(args[1]);
+            bool enable = args.Length >= 3 && string.Equals(args[2], "1", StringComparison.Ordinal);
+            bool adBlock = args.Length < 4 || !string.Equals(args[3], "0", StringComparison.Ordinal);
+            bool hideUpgrade = args.Length < 5 || !string.Equals(args[4], "0", StringComparison.Ordinal);
+            string syncRev = args.Length >= 6 ? args[5] : "0";
+            NativeSpotifyPatcher.PrepareIsolatedRuntime(exe, new NativePatchOptions(enable, adBlock, hideUpgrade, syncRev));
+            return;
+        }
+
         long hwnd;
         int header;
-        if (args.Length != 3 || !long.TryParse(args[0], out hwnd) || !int.TryParse(args[2], out header))
+        if (args.Length < 2 || !long.TryParse(args[0], out hwnd) || !int.TryParse(args[1], out header))
             return;
+
+        string nativeExe = args.Length >= 3 ? args[2] : null;
+        bool enhanceNative = args.Length < 4 || !string.Equals(args[3], "0", StringComparison.Ordinal);
+        bool enableAdBlock = args.Length < 5 || !string.Equals(args[4], "0", StringComparison.Ordinal);
+        bool enableHideUpgrade = args.Length < 6 || !string.Equals(args[5], "0", StringComparison.Ordinal);
+        string adBlockSyncRev = args.Length >= 7 ? args[6] : "0";
+        var patchOpts = new NativePatchOptions(enhanceNative, enableAdBlock, enableHideUpgrade, adBlockSyncRev);
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var window = new SpotifyHost(new IntPtr(hwnd), args[1], header))
+        using (var window = new SpotifyHost(new IntPtr(hwnd), header, nativeExe, patchOpts))
         {
             if (!window.Attach())
             {
@@ -76,13 +182,26 @@ internal sealed class SpotifyHost : Form
                 Environment.ExitCode = 1;
                 return;
             }
-            var watchdog = new Thread(() => {
+            var watchdog = new Thread(() =>
+            {
                 try
                 {
                     string command;
                     while ((command = Console.ReadLine()) != null)
                     {
-                        if (command == "focus") window.BeginInvoke(new Action(() => window.UpdateActivation(true)));
+                        if (command == "focus")
+                        {
+                            window.BeginInvoke(new Action(() => window.UpdateActivation(restoreFocus: true)));
+                        }
+                        else if (command == "trim")
+                        {
+                            window.QueueBackgroundMemoryTrim(includeSpotify: true);
+                        }
+                        else if (command == "close")
+                        {
+                            window.BeginInvoke(new Action(window.Close));
+                            return;
+                        }
                     }
                     window.BeginInvoke(new Action(window.Close));
                 }
@@ -94,64 +213,182 @@ internal sealed class SpotifyHost : Form
         }
     }
 
+    private static void EmitEvent(string line)
+    {
+        try
+        {
+            Console.Out.WriteLine(line);
+            Console.Out.Flush();
+        }
+        catch { }
+    }
+
     private bool Attach()
     {
         var handle = Handle;
         const int styleIndex = -16;
+        const int exStyleIndex = -20;
         var style = GetWindowLongPtr(handle, styleIndex).ToInt64();
         SetWindowLongPtr(handle, styleIndex, new IntPtr((style & ~0x80000000L) | 0x46000000L));
+        var exStyle = GetWindowLongPtr(handle, exStyleIndex).ToInt64();
+        SetWindowLongPtr(handle, exStyleIndex, new IntPtr(exStyle | WS_EX_CONTROLPARENT));
         SetParent(handle, parent);
         return GetParent(handle) == parent;
     }
 
-    private SpotifyHost(IntPtr parent, string profile, int header)
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_MOUSEACTIVATE && initialized && nativeController.IsAttached)
+        {
+            nativeController.FocusSpotify(forceActivate: true);
+            m.Result = new IntPtr(MA_ACTIVATE);
+            return;
+        }
+        if (m.Msg == WM_SETFOCUS && initialized && nativeController.IsAttached)
+        {
+            nativeController.FocusSpotify(forceActivate: false);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private SpotifyHost(IntPtr parent, int header, string nativeExePath, NativePatchOptions options)
     {
         this.parent = parent;
-        this.profile = profile;
         this.header = header;
+        nativeSpotifyExe = NativeSpotifyController.FindSpotifyExecutable(nativeExePath);
+        patchOptions = options ?? new NativePatchOptions(true, true, true, "0");
+
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        BackColor = Background;
+        BackColor = PureBlack;
         ForeColor = Color.White;
         Font = new Font("Segoe UI", 10);
         Text = "Tempo Desktop · Spotify";
         Size = new Size(1100, 720);
 
-        var returnButton = TextButton("YouTube Music", Close);
+        // Fallback top strip ONLY when Tempo runs with classic Windows titlebar (header == 0) AND native UI is off
+        fallbackTopBar.Dock = DockStyle.Top;
+        fallbackTopBar.Height = 36;
+        fallbackTopBar.BackColor = PureBlack;
+        fallbackTopBar.Padding = new Padding(8, 5, 8, 5);
+        fallbackTopBar.Visible = false;
+
+        var topBackBtn = CreateCompactBarButton("YouTube Music", () =>
+        {
+            EmitEvent("return:ytm");
+            Close();
+        });
+        AttachYoutubeIcon(topBackBtn, 16);
+        topBackBtn.Dock = DockStyle.Left;
+        tips.SetToolTip(topBackBtn, "Zpět do YouTube Music");
+        fallbackTopBar.Controls.Add(topBackBtn);
+
+        // Recovery bar shown during loading or when Spotify is missing
+        var returnButton = TextButton("YouTube Music", () =>
+        {
+            EmitEvent("return:ytm");
+            Close();
+        });
         tips.SetToolTip(returnButton, "Zpět do YouTube Music");
-        using (var image = Image.FromFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png")))
-            returnButton.Image = new Bitmap(image, 20, 20);
+        AttachYoutubeIcon(returnButton, 20);
         returnButton.TextImageRelation = TextImageRelation.ImageBeforeText;
+
+        retryButton = TextButton("Znovu zkusit", async () => await StartNativePlayer());
+        downloadButton = TextButton("Stáhnout přímo ze Spotify", () => OpenExternal(SpotifyDownloadUrl));
+        downloadButton.Visible = false;
+
         recovery.Dock = DockStyle.Bottom;
-        recovery.Height = 44;
-        recovery.Padding = new Padding(8, 6, 0, 0);
+        recovery.Height = 46;
+        recovery.Padding = new Padding(10, 7, 10, 7);
+        recovery.BackColor = Background;
         recovery.Controls.Add(returnButton);
-        recovery.Controls.Add(TextButton("Obnovit", async () => {
-            if (initialized) player.CoreWebView2.Reload();
-            else await StartPlayer();
-        }));
-        recovery.Controls.Add(TextButton("V prohlížeči", () => OpenExternal(spotifyPage)));
-        player.Dock = DockStyle.Fill;
-        player.DefaultBackgroundColor = Background;
+        recovery.Controls.Add(retryButton);
+        recovery.Controls.Add(downloadButton);
+
+        nativeHost.Dock = DockStyle.Fill;
+        nativeHost.BackColor = PureBlack;
+        nativeHost.Visible = false;
+        nativeHost.OnRequestFocus = (forceActivate) =>
+        {
+            if (initialized && nativeController.IsAttached)
+            {
+                nativeController.FocusSpotify(forceActivate);
+            }
+        };
+        nativeHost.Resize += (sender, args) =>
+        {
+            if (nativeController.IsAttached)
+            {
+                nativeController.SyncLayout(nativeHost, CurrentDpi(), force: false);
+            }
+        };
+
         status.Dock = DockStyle.Fill;
         status.TextAlign = ContentAlignment.MiddleCenter;
-        status.ForeColor = Color.FromArgb(220, 224, 220);
-        Controls.Add(player);
+        status.ForeColor = Color.FromArgb(228, 230, 234);
+        status.LinkColor = Color.FromArgb(30, 215, 96);
+        status.ActiveLinkColor = Color.FromArgb(110, 240, 156);
+        status.VisitedLinkColor = Color.FromArgb(30, 215, 96);
+        status.LinkBehavior = LinkBehavior.HoverUnderline;
+        status.LinkClicked += (sender, args) => OpenExternal(SpotifyDownloadUrl);
+
+        Controls.Add(nativeHost);
         Controls.Add(status);
+        Controls.Add(fallbackTopBar);
         Controls.Add(recovery);
 
-        follow.Interval = 33;
+        follow.Interval = 50;
         follow.Tick += (sender, args) => UpdateActivation();
-        Load += async (sender, args) => {
+        Load += async (sender, args) =>
+        {
+            ShowWindow(Handle, SW_HIDE);
             FitParent();
             if (parent != IntPtr.Zero) follow.Start();
-            await StartPlayer();
+            await StartNativePlayer();
         };
-        FormClosed += (sender, args) => {
+        FormClosing += (sender, args) =>
+        {
+            closingHost = true;
+            follow.Stop();
+            nativeController.Shutdown();
+        };
+        FormClosed += (sender, args) =>
+        {
+            closingHost = true;
             follow.Dispose();
             tips.Dispose();
+            nativeController.Dispose();
         };
+    }
+
+    private void AttachYoutubeIcon(Button button, int size)
+    {
+        try
+        {
+            using (var image = Image.FromFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png")))
+                button.Image = new Bitmap(image, size, size);
+        }
+        catch { }
+    }
+
+    private Button CreateCompactBarButton(string text, Action action)
+    {
+        var button = new Button();
+        button.Text = " " + text;
+        button.AutoSize = true;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(36, 36, 42);
+        button.BackColor = Color.FromArgb(20, 20, 24);
+        button.ForeColor = Color.FromArgb(236, 236, 240);
+        button.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+        button.Padding = new Padding(8, 0, 10, 0);
+        button.TextImageRelation = TextImageRelation.ImageBeforeText;
+        button.Cursor = Cursors.Hand;
+        button.Click += (sender, args) => action();
+        return button;
     }
 
     private Button TextButton(string text, Action action)
@@ -163,50 +400,143 @@ internal sealed class SpotifyHost : Form
         button.FlatAppearance.BorderSize = 0;
         button.BackColor = Surface;
         button.ForeColor = Color.White;
+        button.Padding = new Padding(8, 2, 8, 2);
         button.Cursor = Cursors.Hand;
         button.Click += (sender, args) => action();
         return button;
     }
 
+    private uint CurrentDpi()
+    {
+        if (parent != IntPtr.Zero && IsWindow(parent))
+        {
+            var dpi = GetDpiForWindow(parent);
+            if (dpi > 0) return dpi;
+        }
+        return lastDpi > 0 ? lastDpi : 96u;
+    }
+
     private Rect lastBounds;
-    private Rect lastParentPosition;
     private uint lastDpi;
+
+    private bool IsCursorInsideNativeHost()
+    {
+        if (!nativeHost.Visible || !nativeHost.IsHandleCreated) return false;
+        PointStruct pt;
+        Rect bounds;
+        if (!GetCursorPos(out pt) || !GetWindowRect(nativeHost.Handle, out bounds)) return false;
+        return pt.X >= bounds.Left && pt.X < bounds.Right && pt.Y >= bounds.Top && pt.Y < bounds.Bottom;
+    }
 
     private void UpdateActivation(bool restoreFocus = false)
     {
+        if (closingHost || IsDisposed) return;
         if (!IsWindow(parent)) { Close(); return; }
+
         var visible = IsWindowVisible(parent) && !IsIconic(parent);
         var restored = visible && !wasVisible;
         var foreground = visible && GetForegroundWindow() == parent;
         var activated = foreground && (!wasForeground || restored || restoreFocus);
+        var deactivated = !foreground && wasForeground;
         wasVisible = visible;
         wasForeground = foreground;
 
         if (!visible)
         {
             focusRetryTicks = 0;
-            player.Visible = false;
+            wasMouseDown = false;
+            if (deactivated && initialized && nativeController.IsAttached)
+            {
+                nativeController.NotifyWindowActive(false);
+            }
+            long nowHiddenMs = focusClock.ElapsedMilliseconds;
+            if (hiddenSinceMs < 0)
+            {
+                hiddenSinceMs = nowHiddenMs;
+                lastHiddenTrimMs = -1;
+            }
+            else if (initialized && nowHiddenMs - hiddenSinceMs >= 3000)
+            {
+                if (lastHiddenTrimMs < 0 || nowHiddenMs - lastHiddenTrimMs >= 180000)
+                {
+                    lastHiddenTrimMs = nowHiddenMs;
+                    QueueBackgroundMemoryTrim(includeSpotify: true);
+                }
+            }
+            if (follow.Interval != 250) follow.Interval = 250;
             return;
         }
 
-        // The Electron child window can be raised after the parent has already been restored.
-        FitParent(restored || GetTopWindow(parent) != Handle);
-        player.Visible = true;
-        Rect parentPosition;
-        if (GetWindowRect(parent, out parentPosition) &&
-            (restored || parentPosition.Left != lastParentPosition.Left || parentPosition.Top != lastParentPosition.Top))
+        hiddenSinceMs = -1;
+        lastHiddenTrimMs = -1;
+        if (follow.Interval != 50) follow.Interval = 50;
+
+        // Keep SpotifyHost hidden behind Electron's HTML backdrop until native Spotify attaches.
+        if (initialized)
         {
-            lastParentPosition = parentPosition;
-            // The WinForms WebView listens to LocationChanged on this form, not on its native Electron parent.
-            OnLocationChanged(EventArgs.Empty);
+            FitParent(restored || GetTopWindow(parent) != Handle);
         }
 
-        if (activated) focusRetryTicks = 4;
-        if (!foreground || !initialized || focusRetryTicks == 0) return;
+        if (initialized)
+        {
+            if (!nativeController.CheckHealth(nativeHost, CurrentDpi()))
+            {
+                // Spotify exited cleanly (e.g. via Tempo's in-app YouTube Music button calling LifecycleAPI.shutdown)
+                // -> return immediately to YouTube Music!
+                initialized = false;
+                EmitEvent("return:ytm");
+                Close();
+                return;
+            }
+            nativeHost.Visible = true;
 
-        // Windows can finish restoring keyboard focus after the initial activation message.
-        focusRetryTicks--;
-        if (!ContainsFocus) player.Focus();
+            if (!initialSpotifyTrimDone && attachedAtMs >= 0 && focusClock.ElapsedMilliseconds - attachedAtMs >= 8500)
+            {
+                initialSpotifyTrimDone = true;
+                QueueBackgroundMemoryTrim(includeSpotify: true);
+            }
+
+            if (deactivated)
+            {
+                focusRetryTicks = 0;
+                wasMouseDown = false;
+                nativeController.NotifyWindowActive(false);
+                return;
+            }
+
+            if (!foreground) return;
+
+            bool mouseDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool clickedInsideSpotify = mouseDownNow && !wasMouseDown && IsCursorInsideNativeHost();
+            wasMouseDown = mouseDownNow;
+
+            if (activated || clickedInsideSpotify)
+            {
+                focusRetryTicks = activated ? 6 : 3;
+                nativeController.FocusSpotify(forceActivate: true);
+                lastAutoFocusMs = focusClock.ElapsedMilliseconds;
+                return;
+            }
+
+            if (focusRetryTicks > 0)
+            {
+                focusRetryTicks--;
+                if (!nativeController.HasKeyboardFocus())
+                {
+                    nativeController.FocusSpotify(forceActivate: true);
+                    lastAutoFocusMs = focusClock.ElapsedMilliseconds;
+                }
+                return;
+            }
+
+            // If Electron's backdrop window reclaimed Win32 keyboard focus while Tempo is foreground,
+            // smoothly hand focus back to Spotify so typing into search/inputs always works.
+            if (!nativeController.HasKeyboardFocus() && focusClock.ElapsedMilliseconds - lastAutoFocusMs >= 180)
+            {
+                nativeController.FocusSpotify(forceActivate: true);
+                lastAutoFocusMs = focusClock.ElapsedMilliseconds;
+            }
+        }
     }
 
     private void FitParent(bool raise = false)
@@ -222,97 +552,110 @@ internal sealed class SpotifyHost : Form
         {
             lastBounds = size;
             lastDpi = dpi;
+            if (nativeController.IsAttached)
+            {
+                nativeController.SyncLayout(nativeHost, dpi, force: raise);
+            }
         }
     }
 
-    private async System.Threading.Tasks.Task StartPlayer()
+    private async System.Threading.Tasks.Task StartNativePlayer()
     {
-        if (initializing) return;
+        if (initializing || closingHost) return;
         initializing = true;
-        ShowStatus("Načítám Spotify…");
+
+        var exePath = NativeSpotifyController.FindSpotifyExecutable(nativeSpotifyExe);
+        if (string.IsNullOrEmpty(exePath))
+        {
+            initializing = false;
+            ShowWindow(Handle, SW_HIDE);
+            downloadButton.Visible = true;
+            bool hasStoreVersion = NativeSpotifyController.IsMicrosoftStoreSpotifyInstalled();
+            if (hasStoreVersion)
+            {
+                ShowStatus(
+                    "V počítači byla nalezena verze Spotify z Microsoft Storu, která v Tempu nefunguje.\n\n" +
+                    "Odinstaluj prosím verzi z Microsoft Storu a nainstaluj Spotify odsud:\n" +
+                    SpotifyDownloadUrl + "\n\n" +
+                    "Nestahuj z Microsoft Storu — na stránce klikni na tlačítko „Stáhnout přímo ze Spotify“.\n" +
+                    "Po dokončení instalace klikni dole na „Znovu zkusit“.",
+                    linkUrl: SpotifyDownloadUrl);
+                EmitEvent("native:store");
+            }
+            else
+            {
+                ShowStatus(
+                    "Nativní aplikace Spotify nebyla v počítači nalezena.\n\n" +
+                    "Pro fungování Spotify v Tempu si ji prosím nainstaluj odsud:\n" +
+                    SpotifyDownloadUrl + "\n\n" +
+                    "Nestahuj z Microsoft Storu — na stránce klikni na tlačítko „Stáhnout přímo ze Spotify“.\n" +
+                    "Po dokončení instalace klikni dole na „Znovu zkusit“.",
+                    linkUrl: SpotifyDownloadUrl);
+                EmitEvent("native:missing");
+            }
+            return;
+        }
+
+        downloadButton.Visible = false;
+        fallbackTopBar.Visible = !patchOptions.EnableEnhancements;
+        nativeHost.Visible = false;
+        ShowStatus("Spouštím nativní aplikaci Spotify…");
+
         try
         {
-            if (environment == null)
-                environment = await CoreWebView2Environment.CreateAsync(null, profile);
-            if (IsDisposed) return;
-            await player.EnsureCoreWebView2Async(environment);
-            if (IsDisposed) return;
-            var web = player.CoreWebView2;
-            web.Settings.IsWebMessageEnabled = true;
-            web.Settings.AreHostObjectsAllowed = false;
-            web.Settings.AreDefaultContextMenusEnabled = false;
-            web.NavigationStarting += (sender, args) => {
-                Uri uri;
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && uri.Scheme == "https") return;
-                args.Cancel = true;
-            };
-            web.SourceChanged += (sender, args) => {
-                Uri uri;
-                if (Uri.TryCreate(web.Source, UriKind.Absolute, out uri) && uri.Host == "open.spotify.com")
-                    spotifyPage = uri;
-            };
-            web.NavigationCompleted += (sender, args) => {
-                if (args.IsSuccess)
+            string launchExePath = exePath;
+            await System.Threading.Tasks.Task.Run(() =>
+            {
+                launchExePath = NativeSpotifyPatcher.PrepareIsolatedRuntime(exePath, patchOptions);
+            });
+            if (string.IsNullOrEmpty(launchExePath)) launchExePath = exePath;
+
+            if (closingHost || IsDisposed) return;
+
+            var attached = await nativeController.StartAndAttachAsync(
+                launchExePath,
+                nativeHost,
+                CurrentDpi(),
+                () => closingHost || IsDisposed);
+
+            if (closingHost || IsDisposed) return;
+
+            if (attached)
+            {
+                initialized = true;
+                attachedAtMs = focusClock.ElapsedMilliseconds;
+                initialSpotifyTrimDone = false;
+                status.Visible = false;
+                recovery.Visible = false;
+                nativeHost.Visible = true;
+                PerformLayout();
+                ShowWindow(Handle, SW_SHOWNA);
+                FitParent(raise: true);
+                nativeController.SyncLayout(nativeHost, CurrentDpi(), force: true);
+                if (GetForegroundWindow() == parent)
                 {
-                    status.Visible = false;
-                    recovery.Visible = !IsSpotifyPage(web.Source);
+                    wasForeground = true;
+                    focusRetryTicks = 6;
+                    nativeController.FocusSpotify(forceActivate: true);
                 }
-                else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-                    ShowStatus("Spotify se nepodařilo načíst. Zkus stránku obnovit nebo otevřít v prohlížeči.");
-            };
-            web.NewWindowRequested += (sender, args) => {
-                Uri uri;
-                args.Handled = true;
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) && uri.Scheme == "https") web.Navigate(uri.AbsoluteUri);
-            };
-            web.ProcessFailed += (sender, args) =>
-                ShowStatus("Přehrávač Spotify se zastavil. Zavři režim Spotify a zkus ho znovu otevřít.");
-            var blocker = new SpotifyAdBlock(web, environment, profile);
-            var adblockScriptId = await web.AddScriptToExecuteOnDocumentCreatedAsync(blocker.BuildClientScript());
-            web.WebMessageReceived += async (sender, args) => {
-                if (!IsSpotifyPage(args.Source) || !IsSpotifyPage(web.Source)) return;
-                switch (args.WebMessageAsJson)
-                {
-                    case "\"tempo:youtube-music\"":
-                        BeginInvoke(new Action(Close));
-                        return;
-                    case "\"tempo:adblock:on\"":
-                    case "\"tempo:adblock:off\"":
-                        var saved = blocker.TrySetEnabled(args.WebMessageAsJson == "\"tempo:adblock:on\"");
-                        if (saved)
-                        {
-                            try
-                            {
-                                if (!string.IsNullOrEmpty(adblockScriptId))
-                                    web.RemoveScriptToExecuteOnDocumentCreated(adblockScriptId);
-                                adblockScriptId = await web.AddScriptToExecuteOnDocumentCreatedAsync(blocker.BuildClientScript());
-                            }
-                            catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
-                        }
-                        web.PostWebMessageAsString(!saved ? "tempo:adblock:error" :
-                            blocker.Enabled ? "tempo:adblock:on" : "tempo:adblock:off");
-                        return;
-                    case "\"tempo:adblock:get\"":
-                        web.PostWebMessageAsString(blocker.Enabled ? "tempo:adblock:on" : "tempo:adblock:off");
-                        return;
-                }
-            };
-            var icon = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png")));
-            var switcher = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "spotify-switch.js"));
-            await web.AddScriptToExecuteOnDocumentCreatedAsync(switcher.Replace("__TEMPO_YOUTUBE_ICON__", icon));
-            if (IsDisposed) return;
-            initialized = true;
-            web.Navigate(SpotifyUrl);
-            UpdateActivation(true);
-        }
-        catch (WebView2RuntimeNotFoundException)
-        {
-            ShowStatus("Pro Spotify v Tempu chybí Microsoft Edge WebView2. Spotify můžeš otevřít v prohlížeči.");
+                EmitEvent("native:ready");
+                QueueBackgroundMemoryTrim(includeSpotify: false);
+                return;
+            }
+
+            ShowWindow(Handle, SW_HIDE);
+            ShowStatus("Nativní aplikaci Spotify se nepodařilo připojit. Zkus to prosím znovu.");
+            EmitEvent("native:error");
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(ex.Message);
-            if (!IsDisposed) ShowStatus("Spotify se nepodařilo spustit. Zkus ho otevřít v prohlížeči.");
+            Console.Error.WriteLine("Native Spotify error: " + ex.Message);
+            if (!closingHost && !IsDisposed)
+            {
+                ShowWindow(Handle, SW_HIDE);
+                ShowStatus("Nativní aplikaci Spotify se nepodařilo spustit.");
+                EmitEvent("native:error");
+            }
         }
         finally
         {
@@ -320,25 +663,50 @@ internal sealed class SpotifyHost : Form
         }
     }
 
-    private void ShowStatus(string text)
+    private void QueueBackgroundMemoryTrim(bool includeSpotify)
     {
+        if (closingHost) return;
+        if (Interlocked.CompareExchange(ref trimBusy, 1, 0) != 0) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                if (closingHost) return;
+                if (includeSpotify)
+                {
+                    NativeSpotifyController.TrimSpotifyProcesses();
+                }
+                NativeSpotifyController.TrimHostMemory();
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref trimBusy, 0);
+            }
+        });
+    }
+
+    private void ShowStatus(string text, string linkUrl = null)
+    {
+        status.Links.Clear();
         status.Text = text;
-        status.BackColor = Background;
+        if (!string.IsNullOrEmpty(linkUrl))
+        {
+            int idx = text.IndexOf(linkUrl, StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                status.Links.Add(idx, linkUrl.Length, linkUrl);
+            }
+        }
+        status.BackColor = PureBlack;
         status.Visible = true;
+        status.BringToFront();
         recovery.Visible = true;
     }
 
-    private bool initializing;
-
-    internal static bool IsSpotifyPage(string address)
+    private static void OpenExternal(string url)
     {
-        Uri uri;
-        return Uri.TryCreate(address, UriKind.Absolute, out uri) && uri.Scheme == "https" && uri.Host == "open.spotify.com" && uri.IsDefaultPort;
-    }
-
-    private static void OpenExternal(Uri url)
-    {
-        try { Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception ex) { Console.Error.WriteLine(ex.Message); }
     }
 }

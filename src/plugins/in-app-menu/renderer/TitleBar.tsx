@@ -55,11 +55,14 @@ export type TitleBarProps = {
 };
 
 export const TitleBar = (props: TitleBarProps) => {
-  const [mouseY, setMouseY] = createSignal(0);
+  const [nearTop, setNearTop] = createSignal(false);
   const [isMaximized, { refetch }] = createResource(
     async () => (await props.ipc.invoke('window-is-maximized')) as boolean,
   );
-  const trackMouse = (event: MouseEvent) => setMouseY(event.clientY);
+  const trackMouse = (event: MouseEvent) => {
+    const isNear = event.clientY < 32;
+    if (nearTop() !== isNear) setNearTop(isNear);
+  };
   const updateScroll = (event: Event) => {
     const layout = event.target;
     if (layout instanceof HTMLElement && layout.matches('ytmusic-app-layout#layout')) {
@@ -70,7 +73,7 @@ export const TitleBar = (props: TitleBarProps) => {
   onMount(() => {
     props.ipc.on('window-maximize', refetch);
     props.ipc.on('window-unmaximize', refetch);
-    window.addEventListener('mousemove', trackMouse);
+    window.addEventListener('mousemove', trackMouse, { passive: true });
     document.addEventListener('scroll', updateScroll, true);
   });
   onCleanup(() => {
@@ -82,7 +85,7 @@ export const TitleBar = (props: TitleBarProps) => {
     <nav
       class={titleStyle()}
       data-macos={props.isMacOS}
-      data-show={mouseY() < 32}
+      data-show={nearTop()}
       data-ytmd-main-panel={true}
       id="ytmd-title-bar-main-panel"
     >

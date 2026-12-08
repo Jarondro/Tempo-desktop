@@ -11,7 +11,7 @@ import * as config from './config';
 import { restart } from './providers/app-controls';
 import { getSongControls } from './providers/song-controls';
 import { registerCallback, SongInfoEvent } from './providers/song-info';
-import { getAppIconChoice, getAppIconPath } from './tempo-app-icon';
+import { getAppIconPath, resolveAppIcon } from './tempo-app-icon';
 
 import type { MenuTemplate } from './menu';
 
@@ -74,7 +74,7 @@ export const setUpTray = (app: Electron.App, win: Electron.BrowserWindow) => {
   tray = new Tray(defaultTrayIcon);
   let paused = false;
   updateTrayImage = () => {
-    const choice = getAppIconChoice();
+    const choice = resolveAppIcon();
     const image =
       is.windows() && choice !== 'tempo'
         ? nativeImage.createFromPath(getAppIconPath(choice)).resize({

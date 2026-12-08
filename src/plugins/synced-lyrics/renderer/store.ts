@@ -53,11 +53,26 @@ interface SearchCache {
   data: SearchCacheData;
 }
 
-// TODO: Maybe use localStorage for the cache.
+// Keep bounded lyrics cache to prevent unbounded memory growth over long sessions.
+const MAX_LYRICS_CACHE_ENTRIES = 30;
 const searchCache = new Map<VideoId, SearchCache>();
+
+function rememberSearchCache(videoId: VideoId, value: SearchCache) {
+  if (searchCache.has(videoId)) {
+    searchCache.delete(videoId);
+  }
+  searchCache.set(videoId, value);
+  while (searchCache.size > MAX_LYRICS_CACHE_ENTRIES) {
+    const oldestKey = searchCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    searchCache.delete(oldestKey);
+  }
+}
+
 export const fetchLyrics = (info: SongInfo) => {
   if (searchCache.has(info.videoId)) {
     const cache = searchCache.get(info.videoId)!;
+    rememberSearchCache(info.videoId, cache);
 
     if (cache.state === 'loading') {
       setTimeout(() => {
@@ -83,7 +98,7 @@ export const fetchLyrics = (info: SongInfo) => {
     data: initialData(),
   };
 
-  searchCache.set(info.videoId, cache);
+  rememberSearchCache(info.videoId, cache);
   if (getSongInfo().videoId === info.videoId) {
     setLyricsStore('lyrics', () => {
       // weird bug with solid-js
@@ -142,7 +157,7 @@ export const fetchLyrics = (info: SongInfo) => {
 
   Promise.allSettled(tasks).then(() => {
     cache.state = 'done';
-    searchCache.set(info.videoId, cache);
+    rememberSearchCache(info.videoId, cache);
   });
 };
 

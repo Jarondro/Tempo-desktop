@@ -25,7 +25,10 @@ function findCommand(items: MenuItem[], commandId: number): MenuItem | undefined
   return undefined;
 }
 
-export function setupTempoSettings(win: BrowserWindow) {
+export function setupTempoSettings(
+  win: BrowserWindow,
+  ensureMenuReady?: () => Promise<void>,
+) {
   const { webContents } = win;
   const allowed = (event: Electron.IpcMainInvokeEvent) => {
     const frame = event.senderFrame;
@@ -35,11 +38,18 @@ export function setupTempoSettings(win: BrowserWindow) {
   webContents.ipc.handle('tempo:app-version', (event) =>
     allowed(event) ? app.getVersion() : '',
   );
-  webContents.ipc.handle('tempo:settings-menu', (event) =>
-    allowed(event) ? menuSnapshot(Menu.getApplicationMenu()?.items ?? []) : [],
-  );
+  webContents.ipc.handle('tempo:settings-menu', async (event) => {
+    if (!allowed(event)) return [];
+    if (!Menu.getApplicationMenu() && ensureMenuReady) {
+      await ensureMenuReady();
+    }
+    return menuSnapshot(Menu.getApplicationMenu()?.items ?? []);
+  });
   webContents.ipc.handle('tempo:settings-command', async (event, commandId: number) => {
     if (!allowed(event) || !Number.isSafeInteger(commandId)) return;
+    if (!Menu.getApplicationMenu() && ensureMenuReady) {
+      await ensureMenuReady();
+    }
     const item = findCommand(Menu.getApplicationMenu()?.items ?? [], commandId);
     if (item && ['normal', 'checkbox', 'radio'].includes(item.type)) {
       const invokeClick = item.click as (

@@ -1,9 +1,10 @@
 import fs, { promises } from 'node:fs';
 import path from 'node:path';
 
-import { ElectronBlocker } from '@ghostery/adblocker-electron';
 import { app, net } from 'electron';
 import * as z from 'zod';
+
+import type { ElectronBlocker } from '@ghostery/adblocker-electron';
 
 let blocker: ElectronBlocker | undefined;
 
@@ -48,6 +49,7 @@ export const loadTrackerBlockerEngine = async (
       ...additionalBlockLists,
     ];
 
+    const { ElectronBlocker } = await import('@ghostery/adblocker-electron');
     blocker = await ElectronBlocker.fromLists(
       (url: string) => net.fetch(url, { signal: AbortSignal.timeout(10_000) }),
       lists,

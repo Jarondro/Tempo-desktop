@@ -114,6 +114,13 @@
           },
           "always-on-top": "Vždy na vrchu",
           "auto-update": "Automatické aktualizace",
+          "updates": {
+            "label": "Aktualizace",
+            "check-now": "Zkontrolovat aktualizace",
+            "check-now-description": "Zkontroluje novou verzi na GitHubu a po potvrzení automaticky aktualizuje aplikaci (Setup i Portable)",
+            "auto-check": "Automaticky kontrolovat aktualizace při spuštění",
+            "auto-check-description": "Při spuštění Tempa zkontroluje nové vydání na GitHubu a před stažením se tě zeptá"
+          },
           "hide-menu": {
             "dialog": {
               "message": "Menu bude skryto na dalším spuštěním, použijte [Alt] k jeho zobrazení (nebo backtick [`] pokud používáte in-app-menu)",
@@ -132,6 +139,15 @@
             }
           },
           "resume-on-start": "Při spuštění aplikace, pokračovat na poslední písničce",
+          "spotify-engine": {
+            "label": "Spotify",
+            "adblock": "Blokování reklam ve Spotify",
+            "adblock-description": "Blokuje audio a video reklamy, bannery a sledovací požadavky (lze živě přepínat i v Nastavení Tempa uvnitř Spotify)",
+            "hide-upgrade": "Skrýt tlačítka a výzvy k Premium",
+            "hide-upgrade-description": "Odstraní tlačítko Prozkoumat Premium a reklamní výzvy k upgradu ve Spotify",
+            "native-ui": "Vylepšení Spotify v Tempu (kvalita, ambient, tlačítka)",
+            "native-ui-description": "Přidá ovládání kvality zvuku, ambientní panel, tlačítko YouTube Music a blokování reklam pouze v izolovaném běhu Tempa (bez úpravy nainstalovaného Spotify)"
+          },
           "single-instance-lock": "Zámek pro jednu instanci",
           "start-at-login": "Zapnutí aplikace po přihlášení",
           "starting-page": {
@@ -165,6 +181,7 @@
                 "swap": "Prohodit pořadí tlačítek To se mi líbí"
               },
               "remove-upgrade-button": "Odebrat upgrade tlačítko",
+              "dynamic-accent": "Dynamický barevný akcent podle obalu",
               "theme": {
                 "dialog": {
                   "button": {
@@ -194,7 +211,9 @@
         "submenu": {
           "app-icon": {
             "label": "Ikona aplikace",
-            "tempo": "Tempo (výchozí)",
+            "auto": "Automaticky podle služby (výchozí)",
+            "auto-description": "Automaticky mění ikonu okna a lišty podle toho, zda jsi v YouTube Music nebo ve Spotify",
+            "tempo": "Tempo",
             "spotify": "Spotify",
             "youtube-music": "YouTube Music"
           },
@@ -202,6 +221,7 @@
           "reload": "Obnovit",
           "reset-zoom": "Skutečná velikost",
           "toggle-fullscreen": "Přepnout režim celé obrazovky",
+          "toggle-mini-mode": "Kompaktní mini-přehrávač (Vždy navrchu)",
           "zoom-in": "Přiblížit",
           "zoom-out": "Oddálit"
         }

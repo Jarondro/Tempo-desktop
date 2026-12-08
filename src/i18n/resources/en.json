@@ -114,6 +114,13 @@
           },
           "always-on-top": "Always on top",
           "auto-update": "Auto Update",
+          "updates": {
+            "label": "Updates",
+            "check-now": "Check for updates",
+            "check-now-description": "Checks GitHub Releases for a newer version and automatically updates the app (Setup & Portable) after confirmation",
+            "auto-check": "Automatically check for updates on startup",
+            "auto-check-description": "Checks GitHub Releases when Tempo starts and asks before downloading an update"
+          },
           "hide-menu": {
             "dialog": {
               "message": "Menu will be hidden on next launch, use [Alt] to show it (or backtick [`] if using in-app-menu)",
@@ -132,6 +139,15 @@
             }
           },
           "resume-on-start": "Resume last song when app starts",
+          "spotify-engine": {
+            "label": "Spotify",
+            "adblock": "Block ads in Spotify",
+            "adblock-description": "Blocks audio and video ads, banners, and ad trackers (can also be toggled live in Tempo Settings inside Spotify)",
+            "hide-upgrade": "Hide Premium upgrade prompts",
+            "hide-upgrade-description": "Hides the Explore Premium button and upgrade banners in Spotify",
+            "native-ui": "Spotify enhancements in Tempo (quality, ambient, buttons)",
+            "native-ui-description": "Adds audio quality controls, ambient bar, YouTube Music button, and ad blocking strictly inside Tempo's isolated runtime (without modifying installed Spotify)"
+          },
           "single-instance-lock": "Single Instance Lock",
           "start-at-login": "Start at login",
           "starting-page": {
@@ -165,6 +181,7 @@
                 }
               },
               "remove-upgrade-button": "Remove upgrade button",
+              "dynamic-accent": "Dynamic album color accent",
               "theme": {
                 "dialog": {
                   "button": {
@@ -194,7 +211,9 @@
         "submenu": {
           "app-icon": {
             "label": "App icon",
-            "tempo": "Tempo (default)",
+            "auto": "Automatic (default)",
+            "auto-description": "Automatically switches the window and taskbar icon between YouTube Music and Spotify",
+            "tempo": "Tempo",
             "spotify": "Spotify",
             "youtube-music": "YouTube Music"
           },
@@ -202,6 +221,7 @@
           "reload": "Reload",
           "reset-zoom": "Actual Size",
           "toggle-fullscreen": "Toggle Full Screen",
+          "toggle-mini-mode": "Compact Mini-Player (Always on Top)",
           "zoom-in": "Zoom In",
           "zoom-out": "Zoom Out"
         }

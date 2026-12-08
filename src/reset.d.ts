@@ -32,6 +32,9 @@ declare global {
     download: () => void;
     togglePictureInPicture: () => void;
     reload: () => void;
+    tempoMemory?: {
+      clearCache: () => void;
+    };
     i18n: {
       t: typeof t;
     };

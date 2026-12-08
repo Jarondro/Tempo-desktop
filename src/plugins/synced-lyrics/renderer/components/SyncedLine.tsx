@@ -8,6 +8,7 @@ import { config, currentTime } from '../renderer';
 import {
   canonicalize,
   convertChineseCharacter,
+  needsChineseConversion,
   romanize,
   simplifyUnicode,
 } from '../utils';
@@ -84,23 +85,41 @@ const EmptyLine = (props: SyncedLineProps) => {
 };
 
 export const SyncedLine = (props: SyncedLineProps) => {
-  const text = createMemo(() => {
-    let line = props.line.text;
+  const [convertedText, setConvertedText] = createSignal<string | null>(null);
+  createEffect(() => {
+    const raw = props.line.text;
     const convertChineseText = config()?.convertChineseCharacter;
-    if (convertChineseText && convertChineseText !== 'disabled') {
-      line = convertChineseCharacter(line, convertChineseText);
+    if (
+      !convertChineseText ||
+      convertChineseText === 'disabled' ||
+      !needsChineseConversion(raw)
+    ) {
+      setConvertedText(null);
+      return;
     }
-    return line.trim();
+    let cancelled = false;
+    convertChineseCharacter(raw, convertChineseText).then((converted) => {
+      if (!cancelled) setConvertedText(converted);
+    });
+    return () => {
+      cancelled = true;
+    };
   });
+
+  const text = createMemo(() => (convertedText() ?? props.line.text).trim());
 
   const [romanization, setRomanization] = createSignal('');
   createEffect(() => {
     const input = canonicalize(text());
     if (!config()?.romanization) return;
 
+    let cancelled = false;
     romanize(input).then((result) => {
-      setRomanization(canonicalize(result));
+      if (!cancelled) setRomanization(canonicalize(result));
     });
+    return () => {
+      cancelled = true;
+    };
   });
 
   return (

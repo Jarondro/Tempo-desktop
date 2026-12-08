@@ -1,11 +1,4 @@
 /* oxlint-disable @stylistic/no-mixed-operators */
-import { IconCheckCircle } from '@mdui/icons/check-circle.js';
-import { IconChevronLeft } from '@mdui/icons/chevron-left.js';
-import { IconChevronRight } from '@mdui/icons/chevron-right.js';
-import { IconError } from '@mdui/icons/error.js';
-import { IconStarBorder } from '@mdui/icons/star-border.js';
-import { IconStar } from '@mdui/icons/star.js';
-import { IconWarning } from '@mdui/icons/warning.js';
 import {
   createEffect,
   createMemo,
@@ -22,8 +15,6 @@ import {
 } from 'solid-js';
 import * as z from 'zod';
 
-import { LitElementWrapper } from '@/solit';
-
 import {
   type ProviderName,
   ProviderNames,
@@ -38,6 +29,35 @@ import { config } from '../renderer';
 import { currentLyrics, lyricsStore, setLyricsStore } from '../store';
 
 import type { PlayerAPIEvents } from '@/types/player-api-events';
+
+const PickerSvgIcon = (props: { path: string; scale?: string }) => (
+  <svg
+    aria-hidden="true"
+    fill="currentColor"
+    height="24"
+    style={{
+      'display': 'block',
+      'flex-shrink': '0',
+      'transform': props.scale ? `scale(${props.scale})` : undefined,
+    }}
+    viewBox="0 0 24 24"
+    width="24"
+  >
+    <path d={props.path} />
+  </svg>
+);
+
+const ICON_CHEVRON_LEFT = 'M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z';
+const ICON_CHEVRON_RIGHT = 'M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z';
+const ICON_CHECK_CIRCLE =
+  'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z';
+const ICON_ERROR =
+  'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z';
+const ICON_WARNING = 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z';
+const ICON_STAR =
+  'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z';
+const ICON_STAR_BORDER =
+  'm22 9.24-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z';
 
 const LocalStorageSchema = z.object({
   provider: ProviderNameSchema,
@@ -209,16 +229,13 @@ export const LyricsPicker = (props: {
   return (
     <div class="lyrics-picker" ref={props.setStickRef}>
       <div class="lyrics-picker-left">
-        <mdui-button-icon>
-          <LitElementWrapper
-            elementClass={IconChevronLeft}
-            props={{
-              onClick: previous,
-              role: 'button',
-              style: { padding: '5px' },
-            }}
-          />
-        </mdui-button-icon>
+        <button
+          class="lyrics-picker-icon-btn"
+          onClick={previous}
+          type="button"
+        >
+          <PickerSvgIcon path={ICON_CHEVRON_LEFT} />
+        </button>
       </div>
 
       <div class="lyrics-picker-content">
@@ -247,10 +264,9 @@ export const LyricsPicker = (props: {
                     />
                   </Match>
                   <Match when={currentLyrics().state === 'error'}>
-                    <LitElementWrapper
-                      elementClass={IconError}
-                      props={{ style: { padding: '5px', scale: '0.8' } }}
-                    />
+                    <span class="lyrics-picker-status-icon">
+                      <PickerSvgIcon path={ICON_ERROR} scale="0.8" />
+                    </span>
                   </Match>
                   <Match
                     when={
@@ -259,10 +275,9 @@ export const LyricsPicker = (props: {
                         currentLyrics().data?.lyrics)
                     }
                   >
-                    <LitElementWrapper
-                      elementClass={IconCheckCircle}
-                      props={{ style: { padding: '5px', scale: '0.8' } }}
-                    />
+                    <span class="lyrics-picker-status-icon">
+                      <PickerSvgIcon path={ICON_CHECK_CIRCLE} scale="0.8" />
+                    </span>
                   </Match>
                   <Match
                     when={
@@ -271,26 +286,28 @@ export const LyricsPicker = (props: {
                       !currentLyrics().data?.lyrics
                     }
                   >
-                    <LitElementWrapper
-                      elementClass={IconWarning}
-                      props={{ style: { padding: '5px', scale: '0.8' } }}
-                    />
+                    <span class="lyrics-picker-status-icon">
+                      <PickerSvgIcon path={ICON_WARNING} scale="0.8" />
+                    </span>
                   </Match>
                 </Switch>
                 <yt-formatted-string
                   class="description ytmusic-description-shelf-renderer"
                   text={{ runs: [{ text: provider() }] }}
                 />
-                <mdui-button-icon onClick={toggleStar} tabindex={-1}>
+                <button
+                  class="lyrics-picker-icon-btn"
+                  onClick={toggleStar}
+                  tabindex={-1}
+                  type="button"
+                >
                   <Show
-                    fallback={
-                      <LitElementWrapper elementClass={IconStarBorder} />
-                    }
+                    fallback={<PickerSvgIcon path={ICON_STAR_BORDER} />}
                     when={starredProvider() === provider()}
                   >
-                    <LitElementWrapper elementClass={IconStar} />
+                    <PickerSvgIcon path={ICON_STAR} />
                   </Show>
-                </mdui-button-icon>
+                </button>
               </div>
             )}
           </Index>
@@ -312,16 +329,9 @@ export const LyricsPicker = (props: {
       </div>
 
       <div class="lyrics-picker-left">
-        <mdui-button-icon>
-          <LitElementWrapper
-            elementClass={IconChevronRight}
-            props={{
-              onClick: next,
-              role: 'button',
-              style: { padding: '5px' },
-            }}
-          />
-        </mdui-button-icon>
+        <button class="lyrics-picker-icon-btn" onClick={next} type="button">
+          <PickerSvgIcon path={ICON_CHEVRON_RIGHT} />
+        </button>
       </div>
     </div>
   );

@@ -12,13 +12,15 @@ let protocolHandler: ((cmd: string, ...args: string[]) => void) | undefined;
 
 export function setupProtocolHandler(win: BrowserWindow) {
   if (!isTesting()) {
-    if (process.defaultApp && process.argv.length >= 2) {
-      app.setAsDefaultProtocolClient(APP_PROTOCOL, process.execPath, [
-        path.resolve(process.argv[1]),
-      ]);
-    } else {
-      app.setAsDefaultProtocolClient(APP_PROTOCOL);
-    }
+    setTimeout(() => {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient(APP_PROTOCOL, process.execPath, [
+          path.resolve(process.argv[1]),
+        ]);
+      } else {
+        app.setAsDefaultProtocolClient(APP_PROTOCOL);
+      }
+    }, 1500);
   }
 
   const songControls = getSongControls(win);

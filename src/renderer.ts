@@ -1,7 +1,4 @@
 import i18next from 'i18next';
-import { setTheme } from 'mdui/functions/setTheme.js';
-import 'mdui/mdui.css';
-import 'mdui';
 
 import { loadI18n, resolveLanguage, setLanguage, t as i18t } from '@/i18n';
 import {
@@ -19,12 +16,17 @@ import {
 } from './loader/renderer';
 import { startingPages } from './providers/extracted-data';
 import { setupSongInfo } from './providers/song-info-front';
+import { mountTempoAudioQuality } from './tempo-audio-quality';
 import { mountTempoAvToggle } from './tempo-av-toggle';
+import { mountTempoDynamicAccent } from './tempo-dynamic-accent';
+import { mountTempoMiniModeUi } from './tempo-mini-mode-ui';
 import { mountTempoPlayerBar } from './tempo-player-bar';
 import { mountTempoPlayerTabs } from './tempo-player-tabs';
+import { mountTempoPlayerTransition } from './tempo-player-transition';
 import { mountTempoQueueReorder } from './tempo-queue-reorder';
 import { mountTempoSettings } from './tempo-settings';
 import { initTempoSidebarSlider } from './tempo-sidebar-slider';
+import { mountTempoSongClick } from './tempo-song-click';
 
 import type { MusicPlayer } from '@/types/music-player';
 import type { MusicPlayerAppElement } from '@/types/music-player-app-element';
@@ -33,12 +35,34 @@ import type { PluginConfig } from '@/types/plugins';
 import type { QueueElement } from '@/types/queue';
 import type { SearchBoxElement } from '@/types/search-box-element';
 
-setTheme('dark');
-
 let api: (Element & MusicPlayer) | null = null;
 let isPluginLoaded = false;
 let isApiLoaded = false;
 let firstDataLoaded = false;
+let audioPipelineRequested = false;
+let ensureAudioPipeline: (() => void) | null = null;
+
+// Track if any plugin actually listens for Web Audio so we avoid allocating
+// an always-on AudioContext and extra AudioService buffers when unused.
+const originalDocAddEventListener: (
+  type: string,
+  listener: EventListenerOrEventListenerObject,
+  options?: boolean | AddEventListenerOptions,
+) => void = document.addEventListener.bind(document);
+document.addEventListener = function tempoAddEventListener(
+  type: string,
+  listener: EventListenerOrEventListenerObject | null,
+  options?: boolean | AddEventListenerOptions,
+) {
+  if (!listener) return;
+  if (type === 'peard:audio-can-play') {
+    audioPipelineRequested = true;
+    originalDocAddEventListener(type, listener, options);
+    ensureAudioPipeline?.();
+    return;
+  }
+  originalDocAddEventListener(type, listener, options);
+} as typeof document.addEventListener;
 
 registerWindowDefaultTrustedTypePolicy();
 
@@ -74,6 +98,7 @@ const UPGRADE_ENTRY_ATTR = 'data-tempo-upgrade-entry';
 const ROOT_HIDE_UPGRADE_ATTR = 'data-tempo-hide-upgrade';
 
 let upgradeObserver: MutationObserver | null = null;
+let upgradeObserverNarrowed = false;
 let upgradeRefreshFrame: number | null = null;
 
 function ensureRemoveUpgradeStyle() {
@@ -215,6 +240,7 @@ function applyRemoveUpgradeButton(enabled: boolean) {
   if (!enabled) {
     upgradeObserver?.disconnect();
     upgradeObserver = null;
+    upgradeObserverNarrowed = false;
     if (upgradeRefreshFrame !== null) {
       cancelAnimationFrame(upgradeRefreshFrame);
       upgradeRefreshFrame = null;
@@ -224,6 +250,20 @@ function applyRemoveUpgradeButton(enabled: boolean) {
     }
     return;
   }
+
+  const syncObserverTargets = () => {
+    if (!upgradeObserver || upgradeObserverNarrowed) return;
+    const guide = document.querySelector('ytmusic-guide-renderer');
+    const miniGuide = document.querySelector('ytmusic-mini-guide-renderer');
+    if (guide && guide.isConnected) {
+      upgradeObserver.disconnect();
+      upgradeObserver.observe(guide, { childList: true, subtree: true });
+      if (miniGuide && miniGuide.isConnected) {
+        upgradeObserver.observe(miniGuide, { childList: true, subtree: true });
+      }
+      upgradeObserverNarrowed = true;
+    }
+  };
 
   syncUpgradeEntries();
   if (!wasEnabled) {
@@ -237,13 +277,15 @@ function applyRemoveUpgradeButton(enabled: boolean) {
       document.documentElement;
     if (target) {
       upgradeObserver = new MutationObserver(() => {
-        if (upgradeRefreshFrame !== null) return;
+        if (upgradeRefreshFrame !== null || document.hidden) return;
         upgradeRefreshFrame = requestAnimationFrame(() => {
           upgradeRefreshFrame = null;
           syncUpgradeEntries();
+          syncObserverTargets();
         });
       });
       upgradeObserver.observe(target, { childList: true, subtree: true });
+      syncObserverTargets();
     }
   }
 }
@@ -561,27 +603,12 @@ async function onApiLoaded() {
   );
 
   const video = document.querySelector('video')!;
-  const audioContext = new AudioContext();
-  const audioSource = audioContext.createMediaElementSource(video);
-  audioSource.connect(audioContext.destination);
-
-  for (const [id, plugin] of Object.entries(getAllLoadedRendererPlugins())) {
-    if (typeof plugin.renderer !== 'function') {
-      await plugin.renderer?.onPlayerApiReady?.call(
-        plugin.renderer,
-        api!,
-        createContext(id),
-      );
-    }
-  }
-
-  if (firstDataLoaded) {
-    document.dispatchEvent(
-      new CustomEvent('videodatachange', { detail: { name: 'dataloaded' } }),
-    );
-  }
+  let audioContext: AudioContext | null = null;
+  let audioSource: MediaElementAudioSourceNode | null = null;
+  let audioListenersBound = false;
 
   const audioCanPlayEventDispatcher = () => {
+    if (!audioContext || !audioSource) return;
     document.dispatchEvent(
       new CustomEvent('peard:audio-can-play', {
         detail: {
@@ -599,11 +626,40 @@ async function onApiLoaded() {
     });
   };
 
-  if (video.readyState === 4 /* HAVE_ENOUGH_DATA (loaded) */) {
-    audioCanPlayEventDispatcher();
+  ensureAudioPipeline = () => {
+    if (!audioContext) {
+      audioContext = new AudioContext();
+      audioSource = audioContext.createMediaElementSource(video);
+      audioSource.connect(audioContext.destination);
+    }
+    if (!audioListenersBound) {
+      audioListenersBound = true;
+      video.addEventListener('loadstart', loadstartListener, { passive: true });
+    }
+    if (video.readyState === 4 /* HAVE_ENOUGH_DATA (loaded) */) {
+      audioCanPlayEventDispatcher();
+    }
+  };
+
+  for (const [id, plugin] of Object.entries(getAllLoadedRendererPlugins())) {
+    if (typeof plugin.renderer !== 'function') {
+      await plugin.renderer?.onPlayerApiReady?.call(
+        plugin.renderer,
+        api!,
+        createContext(id),
+      );
+    }
   }
 
-  video.addEventListener('loadstart', loadstartListener, { passive: true });
+  if (firstDataLoaded) {
+    document.dispatchEvent(
+      new CustomEvent('videodatachange', { detail: { name: 'dataloaded' } }),
+    );
+  }
+
+  if (audioPipelineRequested) {
+    ensureAudioPipeline();
+  }
 
   window.ipcRenderer.send('peard:player-api-loaded');
 
@@ -677,9 +733,13 @@ const definePearTransElements = () => {
   );
 };
 
+// Start loading i18n immediately in parallel with HTML parsing/DOMContentLoaded.
+const i18nReady = loadI18n().then(() =>
+  setLanguage(resolveLanguage(window.mainConfig.get('options.language'))),
+);
+
 const preload = async () => {
-  await loadI18n();
-  await setLanguage(resolveLanguage(window.mainConfig.get('options.language')));
+  await i18nReady;
   window.i18n = {
     t: i18t.bind(i18next),
   };
@@ -689,11 +749,16 @@ const preload = async () => {
   }
   initTempoSidebarSlider();
   if (location.origin === 'https://music.youtube.com') {
+    mountTempoDynamicAccent();
     mountTempoSettings();
     mountTempoPlayerBar();
     mountTempoAvToggle();
+    mountTempoAudioQuality();
+    mountTempoMiniModeUi();
     mountTempoPlayerTabs();
+    mountTempoPlayerTransition();
     mountTempoQueueReorder();
+    mountTempoSongClick();
   }
 };
 

@@ -260,14 +260,27 @@ div:has(> .lyrics-picker) {
   }
 }
 
-.lyrics-picker mdui-button-icon {
+.lyrics-picker .lyrics-picker-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 40px;
   height: 40px;
-  font-size: 24px;
+  padding: 5px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
-.lyrics-picker mdui-icon-error,
-.lyrics-picker mdui-icon-check-circle,
-.lyrics-picker mdui-icon-warning {
-  font-size: 24px;
+.lyrics-picker .lyrics-picker-icon-btn:hover {
+  background-color: hsla(0, 0%, 100%, 0.12);
+}
+
+.lyrics-picker .lyrics-picker-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
 }

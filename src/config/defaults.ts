@@ -26,11 +26,19 @@ export interface DefaultConfig {
     startAtLogin: boolean;
     disableHardwareAcceleration: boolean;
     removeUpgradeButton: boolean;
+    dynamicAccent: boolean;
+    audioQuality: 'high' | 'normal' | 'low';
     restartOnConfigChanges: boolean;
     trayClickPlayPause: boolean;
     autoResetAppCache: boolean;
     resumeOnStart: boolean;
+    autoCheckUpdates: boolean;
+    skippedUpdateVersion: string;
     lastMode: 'youtube-music' | 'spotify';
+    spotifyNativeUi: boolean;
+    spotifyAdBlock: boolean;
+    spotifyHideUpgrade: boolean;
+    spotifyAdBlockSyncRev: number;
     likeButtons: string;
     swapLikeButtonsOrder: boolean;
     proxy: string;
@@ -56,7 +64,7 @@ export const defaultConfig: DefaultConfig = {
   'url': 'https://music.\u0079\u006f\u0075\u0074\u0075\u0062\u0065.com',
   'options': {
     language: 'en',
-    appIcon: 'tempo',
+    appIcon: 'auto',
     tray: false,
     appVisible: true,
     alwaysOnTop: false,
@@ -65,11 +73,19 @@ export const defaultConfig: DefaultConfig = {
     startAtLogin: false,
     disableHardwareAcceleration: false,
     removeUpgradeButton: true,
+    dynamicAccent: true,
+    audioQuality: 'high',
     restartOnConfigChanges: false,
     trayClickPlayPause: false,
     autoResetAppCache: false,
     resumeOnStart: true,
+    autoCheckUpdates: true,
+    skippedUpdateVersion: '',
     lastMode: 'youtube-music',
+    spotifyNativeUi: true,
+    spotifyAdBlock: true,
+    spotifyHideUpgrade: true,
+    spotifyAdBlockSyncRev: 0,
     likeButtons: '',
     swapLikeButtonsOrder: false,
     proxy: '',

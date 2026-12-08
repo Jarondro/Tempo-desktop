@@ -28,14 +28,43 @@ import { startingPages } from './providers/extracted-data';
 import promptOptions from './providers/prompt-options';
 import {
   appIconChoices,
+  type AppIconChoice,
   applyWindowIcon,
   getAppIconChoice,
-  getAppIconPath,
+  getAppIconMenuPreviewPath,
   registerWindowsShortcut,
 } from './tempo-app-icon';
+import { isMiniMode, toggleMiniMode } from './tempo-mini-mode';
+import {
+  getSpotifyAdBlockEnabled,
+  getSpotifyHideUpgradeEnabled,
+  getSpotifyNativeUiEnabled,
+  isSpotifyModeSupported,
+  setSpotifyAdBlockEnabled,
+  setSpotifyHideUpgradeEnabled,
+  setSpotifyMenuRefresher,
+  setSpotifyNativeUiEnabled,
+} from './tempo-spotify';
+import {
+  checkForUpdates,
+  getAutoCheckUpdatesEnabled,
+  setAutoCheckUpdatesEnabled,
+} from './tempo-updater';
 import { refreshTrayIcon } from './tray';
 
 import packageJson from '../package.json';
+
+const menuAppIconCache = new Map<AppIconChoice, Electron.NativeImage>();
+function getMenuAppIcon(choice: AppIconChoice) {
+  let icon = menuAppIconCache.get(choice);
+  if (!icon) {
+    icon = nativeImage
+      .createFromPath(getAppIconMenuPreviewPath(choice))
+      .resize({ width: 24, height: 24 });
+    menuAppIconCache.set(choice, icon);
+  }
+  return icon;
+}
 
 export type MenuTemplate = Electron.MenuItemConstructorOptions[];
 
@@ -73,7 +102,10 @@ export const refreshMenu = async (win: BrowserWindow) => {
 export const mainMenuTemplate = async (
   win: BrowserWindow,
 ): Promise<MenuTemplate> => {
-  const innerRefreshMenu = () => refreshMenu(win);
+  const innerRefreshMenu = () => {
+    refreshMenu(win).catch(() => {});
+  };
+  setSpotifyMenuRefresher(innerRefreshMenu);
   const { navigationHistory } = win.webContents;
   await loadAllMenuPlugins(win);
 
@@ -175,6 +207,58 @@ export const mainMenuTemplate = async (
             config.setMenuOption('options.resumeOnStart', item.checked);
           },
         },
+        ...(isSpotifyModeSupported()
+          ? [
+              {
+                label: t('main.menu.options.submenu.spotify-engine.label'),
+                submenu: [
+                  {
+                    label: t(
+                      'main.menu.options.submenu.spotify-engine.adblock',
+                    ),
+                    toolTip: t(
+                      'main.menu.options.submenu.spotify-engine.adblock-description',
+                    ),
+                    type: 'checkbox' as const,
+                    enabled: getSpotifyNativeUiEnabled(),
+                    checked: getSpotifyAdBlockEnabled(),
+                    click(item: MenuItem) {
+                      setSpotifyAdBlockEnabled(item.checked);
+                    },
+                  },
+                  {
+                    label: t(
+                      'main.menu.options.submenu.spotify-engine.hide-upgrade',
+                    ),
+                    toolTip: t(
+                      'main.menu.options.submenu.spotify-engine.hide-upgrade-description',
+                    ),
+                    type: 'checkbox' as const,
+                    enabled:
+                      getSpotifyNativeUiEnabled() && getSpotifyAdBlockEnabled(),
+                    checked: getSpotifyHideUpgradeEnabled(),
+                    click(item: MenuItem) {
+                      setSpotifyHideUpgradeEnabled(item.checked);
+                    },
+                  },
+                  { type: 'separator' as const },
+                  {
+                    label: t(
+                      'main.menu.options.submenu.spotify-engine.native-ui',
+                    ),
+                    toolTip: t(
+                      'main.menu.options.submenu.spotify-engine.native-ui-description',
+                    ),
+                    type: 'checkbox' as const,
+                    checked: getSpotifyNativeUiEnabled(),
+                    click(item: MenuItem) {
+                      setSpotifyNativeUiEnabled(item.checked);
+                    },
+                  },
+                ],
+              },
+            ]
+          : []),
         {
           label: t('main.menu.options.submenu.starting-page.label'),
           submenu: (() => {
@@ -201,6 +285,19 @@ export const mainMenuTemplate = async (
         {
           label: t('main.menu.options.submenu.visual-tweaks.label'),
           submenu: [
+            {
+              label: t(
+                'main.menu.options.submenu.visual-tweaks.submenu.dynamic-accent',
+              ),
+              type: 'checkbox',
+              checked: config.get('options.dynamicAccent') ?? true,
+              click(item: MenuItem) {
+                config.setMenuOption('options.dynamicAccent', item.checked);
+                if (!win.isDestroyed()) {
+                  win.webContents.send('tempo:dynamic-accent', item.checked);
+                }
+              },
+            },
             {
               label: t(
                 'main.menu.options.submenu.visual-tweaks.submenu.remove-upgrade-button',
@@ -499,6 +596,33 @@ export const mainMenuTemplate = async (
               .sort((a, b) => a.label!.localeCompare(b.label!)),
           ),
         },
+        {
+          label: t('main.menu.options.submenu.updates.label'),
+          submenu: [
+            {
+              label: t('main.menu.options.submenu.updates.check-now'),
+              toolTip: t(
+                'main.menu.options.submenu.updates.check-now-description',
+              ),
+              type: 'normal',
+              click() {
+                checkForUpdates(win, { silent: false }).catch(console.error);
+              },
+            },
+            {
+              label: t('main.menu.options.submenu.updates.auto-check'),
+              toolTip: t(
+                'main.menu.options.submenu.updates.auto-check-description',
+              ),
+              type: 'checkbox',
+              checked: getAutoCheckUpdatesEnabled(),
+              click(item: MenuItem) {
+                setAutoCheckUpdatesEnabled(item.checked);
+                innerRefreshMenu();
+              },
+            },
+          ],
+        },
         { type: 'separator' },
         {
           label: t('main.menu.options.submenu.advanced-options.label'),
@@ -600,14 +724,19 @@ export const mainMenuTemplate = async (
             label: t('main.menu.view.submenu.app-icon.label'),
             submenu: appIconChoices.map((choice): Electron.MenuItemConstructorOptions => ({
               label: t(`main.menu.view.submenu.app-icon.${choice}`),
+              toolTip:
+                choice === 'auto'
+                  ? t('main.menu.view.submenu.app-icon.auto-description')
+                  : undefined,
               type: 'radio',
-              icon: nativeImage.createFromPath(getAppIconPath(choice)).resize({ width: 24, height: 24 }),
+              icon: getMenuAppIcon(choice),
               checked: getAppIconChoice() === choice,
               click() {
                 config.set('options.appIcon', choice);
                 applyWindowIcon(win, choice);
                 registerWindowsShortcut(choice);
                 refreshTrayIcon();
+                innerRefreshMenu();
               },
             })),
           },
@@ -649,6 +778,16 @@ export const mainMenuTemplate = async (
           role: 'resetZoom',
         },
         { type: 'separator' },
+        {
+          label: t('main.menu.view.submenu.toggle-mini-mode'),
+          type: 'checkbox',
+          checked: isMiniMode(),
+          accelerator: 'CmdOrCtrl+Shift+M',
+          click() {
+            toggleMiniMode(win);
+            innerRefreshMenu();
+          },
+        },
         {
           label: t('main.menu.view.submenu.toggle-fullscreen'),
           role: 'togglefullscreen',
@@ -693,7 +832,19 @@ export const mainMenuTemplate = async (
     },
     {
       label: t('main.menu.about'),
-      submenu: [{ role: 'about' }],
+      submenu: [
+        {
+          label: t('main.menu.options.submenu.updates.check-now'),
+          toolTip: t(
+            'main.menu.options.submenu.updates.check-now-description',
+          ),
+          click() {
+            checkForUpdates(win, { silent: false }).catch(console.error);
+          },
+        },
+        { type: 'separator' },
+        { role: 'about' },
+      ],
     },
   ];
 };

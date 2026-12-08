@@ -161,9 +161,14 @@ const handleData = async (
       songInfo.imageSrc = thumbnails.at(-1)?.url;
     }
 
-    if (songInfo.imageSrc) songInfo.image = await getImage(songInfo.imageSrc);
+    if (songInfo.imageSrc && callbacks.size > 0) {
+      songInfo.image = await getImage(songInfo.imageSrc);
+    }
 
-    win.webContents.send('peard:update-song-info', songInfo);
+    win.webContents.send('peard:update-song-info', {
+      ...songInfo,
+      image: null,
+    });
   }
 
   return songInfo;

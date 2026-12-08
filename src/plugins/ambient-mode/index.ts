@@ -17,6 +17,10 @@ const defaultConfig: AmbientModePluginConfig = {
   fullscreen: false,
 };
 
+const MAX_AMBIENT_FPS = 10;
+const MAX_AMBIENT_DIM = 64;
+const MIN_AMBIENT_DIM = 24;
+
 export default createPlugin({
   name: () => t('plugins.ambient-mode.name'),
   description: () => t('plugins.ambient-mode.description'),
@@ -37,6 +41,8 @@ export default createPlugin({
     unregister: null as (() => void) | null,
     update: null as (() => void) | null,
     interval: null as NodeJS.Timeout | null,
+    observer: null as MutationObserver | null,
+    visibilityHandler: null as (() => void) | null,
     lastMediaType: null as 'video' | 'image' | null,
     lastVideoSource: null as string | null,
     lastImageSource: null as string | null,
@@ -64,32 +70,67 @@ export default createPlugin({
         '#song-video > .player-wrapper',
       );
 
+      const getCanvasBlurPx = (dim: number) =>
+        Math.max(0, Math.min(10, (this.blur / 100) * (dim * 0.14)));
+
+      const applyCanvasStyles = (canvas: HTMLCanvasElement) => {
+        if (this.isFullscreen) canvas.classList.add('fullscreen');
+        else canvas.classList.remove('fullscreen');
+
+        canvas.style.setProperty('--width', `${this.size}%`);
+        canvas.style.setProperty('--height', `${this.size}%`);
+        canvas.style.setProperty('--opacity', `${this.opacity}`);
+      };
+
+      // Pre-blur album artwork onto a tiny low-res canvas (~30 KB GPU texture) instead of
+      // forcing Chromium to allocate a huge full-viewport CSS filter: blur(100px) surface.
       const injectBlurImage = () => {
         if (!songImage || !image) return null;
 
         this.lastImageSource = image.src;
 
-        const blurImage = document.createElement('img');
-        blurImage.classList.add('html5-blur-image');
-        blurImage.src = image.src;
+        const blurCanvas = document.createElement('canvas');
+        blurCanvas.classList.add('html5-blur-image', 'html5-blur-canvas');
+        const context = blurCanvas.getContext('2d', { alpha: true });
+
+        const renderImage = () => {
+          if (!context) return;
+          const dim = Math.max(
+            MIN_AMBIENT_DIM,
+            Math.min(MAX_AMBIENT_DIM, Math.round(this.qualityRatio)),
+          );
+          const blurPx = getCanvasBlurPx(dim);
+          const pad = Math.ceil(blurPx * 2);
+          const total = dim + (pad * 2);
+          if (blurCanvas.width !== total || blurCanvas.height !== total) {
+            blurCanvas.width = total;
+            blurCanvas.height = total;
+          }
+
+          context.clearRect(0, 0, total, total);
+          if (!image.complete || image.naturalWidth === 0) return;
+
+          context.save();
+          context.filter = blurPx > 0 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
+          context.drawImage(image, pad, pad, dim, dim);
+          context.restore();
+        };
 
         this.update = () => {
-          if (this.isFullscreen) blurImage.classList.add('fullscreen');
-          else blurImage.classList.remove('fullscreen');
-
-          blurImage.style.setProperty('--width', `${this.size}%`);
-          blurImage.style.setProperty('--height', `${this.size}%`);
-          blurImage.style.setProperty('--blur', `${this.blur}px`);
-          blurImage.style.setProperty('--opacity', `${this.opacity}`);
+          applyCanvasStyles(blurCanvas);
+          renderImage();
         };
         this.update();
 
-        /* injecting */
-        songImage.prepend(blurImage);
+        const onLoad = () => renderImage();
+        image.addEventListener('load', onLoad);
+        songImage.prepend(blurCanvas);
 
-        /* cleanup */
         return () => {
-          if (blurImage.isConnected) blurImage.remove();
+          image.removeEventListener('load', onLoad);
+          blurCanvas.width = 0;
+          blurCanvas.height = 0;
+          if (blurCanvas.isConnected) blurCanvas.remove();
         };
       };
 
@@ -100,112 +141,146 @@ export default createPlugin({
 
         const blurCanvas = document.createElement('canvas');
         blurCanvas.classList.add('html5-blur-canvas');
+        const frameCanvas = document.createElement('canvas');
 
-        const context = blurCanvas.getContext('2d', {
-          willReadFrequently: true,
-        });
+        const context = blurCanvas.getContext('2d', { alpha: true });
+        const frameContext = frameCanvas.getContext('2d', { alpha: false });
 
-        /* effect */
         let lastEffectWorkId: number | null = null;
-        let lastImageData: ImageData | null = null;
+        let canvasInterval: NodeJS.Timeout | null = null;
+        let drawWidth = 48;
+        let drawHeight = 27;
+        let pad = 12;
+        let hasFirstFrame = false;
+
+        const drawFrame = () => {
+          lastEffectWorkId = null;
+          if (
+            !context ||
+            !frameContext ||
+            document.hidden ||
+            video.paused ||
+            video.readyState < 2
+          ) {
+            return;
+          }
+
+          const effectiveFps = Math.max(1, Math.min(this.buffer, MAX_AMBIENT_FPS));
+          const blendAlpha = hasFirstFrame
+            ? Math.max(
+                0.08,
+                Math.min(1, (1000 / effectiveFps) / Math.max(200, this.interpolationTime)),
+              )
+            : 1;
+          hasFirstFrame = true;
+
+          // Blend temporally on an opaque tiny canvas, then draw blurred onto the padded output canvas.
+          frameContext.globalAlpha = blendAlpha;
+          frameContext.drawImage(video, 0, 0, drawWidth, drawHeight);
+
+          const blurPx = getCanvasBlurPx(drawWidth);
+          context.clearRect(0, 0, blurCanvas.width, blurCanvas.height);
+          context.save();
+          context.filter = blurPx > 0 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
+          context.drawImage(frameCanvas, pad, pad, drawWidth, drawHeight);
+          context.restore();
+        };
 
         const onSync = () => {
-          if (typeof lastEffectWorkId === 'number')
+          if (document.hidden || video.paused || lastEffectWorkId !== null) {
+            return;
+          }
+          lastEffectWorkId = requestAnimationFrame(drawFrame);
+        };
+
+        const stopLoop = () => {
+          if (canvasInterval) {
+            clearInterval(canvasInterval);
+            canvasInterval = null;
+          }
+          if (lastEffectWorkId !== null) {
             cancelAnimationFrame(lastEffectWorkId);
-
-          lastEffectWorkId = requestAnimationFrame(() => {
-            if (!context) return;
-
-            const width = this.qualityRatio;
-            let height = Math.max(
-              Math.floor((blurCanvas.height / blurCanvas.width) * width),
-              1,
-            );
-            if (!Number.isFinite(height)) height = width;
-            if (!height) return;
-
-            context.globalAlpha = 1;
-            if (lastImageData) {
-              const frameOffset =
-                (1 / this.buffer) * (1000 / this.interpolationTime);
-              context.globalAlpha = 1 - (frameOffset * 2); // because of alpha value must be < 1
-              context.putImageData(lastImageData, 0, 0);
-              context.globalAlpha = frameOffset;
-            }
-            context.drawImage(video, 0, 0, width, height);
-
-            lastImageData = context.getImageData(0, 0, width, height); // current image data
-
             lastEffectWorkId = null;
-          });
+          }
+        };
+
+        const startLoop = () => {
+          stopLoop();
+          if (document.hidden || video.paused) return;
+          const effectiveFps = Math.max(1, Math.min(this.buffer, MAX_AMBIENT_FPS));
+          canvasInterval = setInterval(onSync, Math.ceil(1000 / effectiveFps));
+          onSync();
         };
 
         this.update = () => {
           const rect = video.getBoundingClientRect();
+          const newWidth = Math.floor(video.videoWidth || video.width || rect.width);
+          const newHeight = Math.floor(video.videoHeight || video.height || rect.height);
 
-          const newWidth = Math.floor(video.width || rect.width);
-          const newHeight = Math.floor(video.height || rect.height);
+          if (newWidth > 0 && newHeight > 0) {
+            drawWidth = Math.max(
+              MIN_AMBIENT_DIM,
+              Math.min(MAX_AMBIENT_DIM, Math.round(this.qualityRatio)),
+            );
+            drawHeight = Math.max(
+              1,
+              Math.min(MAX_AMBIENT_DIM, Math.round((newHeight / newWidth) * drawWidth)),
+            );
+            const blurPx = getCanvasBlurPx(drawWidth);
+            pad = Math.ceil(blurPx * 2);
+            const totalW = drawWidth + (pad * 2);
+            const totalH = drawHeight + (pad * 2);
+            if (frameCanvas.width !== drawWidth || frameCanvas.height !== drawHeight) {
+              frameCanvas.width = drawWidth;
+              frameCanvas.height = drawHeight;
+              hasFirstFrame = false;
+            }
+            if (blurCanvas.width !== totalW || blurCanvas.height !== totalH) {
+              blurCanvas.width = totalW;
+              blurCanvas.height = totalH;
+            }
+          }
 
-          if (newWidth === 0 || newHeight === 0) return;
-
-          blurCanvas.width = this.qualityRatio;
-          blurCanvas.height = Math.floor(
-            (newHeight / newWidth) * this.qualityRatio,
-          );
-
-          if (this.isFullscreen) blurCanvas.classList.add('fullscreen');
-          else blurCanvas.classList.remove('fullscreen');
-
-          blurCanvas.style.setProperty('--width', `${this.size}%`);
-          blurCanvas.style.setProperty('--height', `${this.size}%`);
-          blurCanvas.style.setProperty('--blur', `${this.blur}px`);
-          blurCanvas.style.setProperty('--opacity', `${this.opacity}`);
+          applyCanvasStyles(blurCanvas);
+          startLoop();
         };
         this.update();
 
-        /* hooking */
-        let canvasInterval: NodeJS.Timeout | null = null;
-        canvasInterval = setInterval(
-          onSync,
-          Math.max(1, Math.ceil(1000 / this.buffer)),
-        );
-
-        const onPause = () => {
-          if (canvasInterval) clearInterval(canvasInterval);
-          canvasInterval = null;
+        const onPause = () => stopLoop();
+        const onPlay = () => startLoop();
+        const onVisibility = () => {
+          if (document.hidden) stopLoop();
+          else startLoop();
         };
-        const onPlay = () => {
-          if (canvasInterval) clearInterval(canvasInterval);
-          canvasInterval = setInterval(
-            onSync,
-            Math.max(1, Math.ceil(1000 / this.buffer)),
-          );
-        };
-        songVideo.addEventListener('pause', onPause);
-        songVideo.addEventListener('play', onPlay);
 
-        /* injecting */
+        // Attach to actual <video> element (play/pause events do not bubble to #song-video).
+        video.addEventListener('pause', onPause);
+        video.addEventListener('play', onPlay);
+        document.addEventListener('visibilitychange', onVisibility);
+
         videoWrapper.prepend(blurCanvas);
 
-        /* cleanup */
         return () => {
-          if (canvasInterval) clearInterval(canvasInterval);
-
-          songVideo.removeEventListener('pause', onPause);
-          songVideo.removeEventListener('play', onPlay);
-
+          stopLoop();
+          video.removeEventListener('pause', onPause);
+          video.removeEventListener('play', onPlay);
+          document.removeEventListener('visibilitychange', onVisibility);
+          frameCanvas.width = 0;
+          frameCanvas.height = 0;
+          blurCanvas.width = 0;
+          blurCanvas.height = 0;
           if (blurCanvas.isConnected) blurCanvas.remove();
         };
       };
 
       const isVideoMode = () => {
-        const songVideo = document.querySelector<HTMLDivElement>('#song-video');
-        if (!songVideo) {
+        const songVideoEl = document.querySelector<HTMLDivElement>('#song-video');
+        if (!songVideoEl) {
           this.lastMediaType = 'image';
           return false;
         }
 
-        const isVideo = getComputedStyle(songVideo).display !== 'none';
+        const isVideo = getComputedStyle(songVideoEl).display !== 'none';
         this.lastMediaType = isVideo ? 'video' : 'image';
         return isVideo;
       };
@@ -214,6 +289,7 @@ export default createPlugin({
       const ytmusicAppLayout = document.querySelector<HTMLElement>('#layout');
 
       const injectBlurElement = (force?: boolean): boolean | void => {
+        if (document.hidden) return;
         const isPageOpen = ytmusicAppLayout?.hasAttribute('player-page-open');
         if (isPageOpen) {
           const isVideo = isVideoMode();
@@ -238,8 +314,8 @@ export default createPlugin({
         }
       };
 
-      /* needed for switching between different views (e.g. miniplayer) */
-      const observer = new MutationObserver((mutationsList) => {
+      this.observer?.disconnect();
+      this.observer = new MutationObserver((mutationsList) => {
         for (const mutation of mutationsList) {
           if (mutation.type === 'attributes') {
             injectBlurElement(true);
@@ -248,11 +324,27 @@ export default createPlugin({
         }
       });
 
-      if (playerPage) {
-        observer.observe(playerPage, { attributes: true });
+      this.visibilityHandler = () => {
+        if (!document.hidden) {
+          injectBlurElement(false);
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
 
-        /* fallback ticker for when the observer isn't triggered */
-        this.interval = setInterval(injectBlurElement, 1000);
+      if (playerPage) {
+        this.observer.observe(playerPage, {
+          attributes: true,
+          attributeFilter: ['open', 'player-page-open', 'style', 'class'],
+        });
+        if (ytmusicAppLayout) {
+          this.observer.observe(ytmusicAppLayout, {
+            attributes: true,
+            attributeFilter: ['player-page-open'],
+          });
+        }
+
+        this.interval = setInterval(injectBlurElement, 1500);
+        injectBlurElement(true);
       }
     },
     onConfigChange(newConfig) {
@@ -269,7 +361,17 @@ export default createPlugin({
     stop() {
       this.update = null;
       this.unregister?.();
-      if (this.interval) clearInterval(this.interval);
+      this.unregister = null;
+      this.observer?.disconnect();
+      this.observer = null;
+      if (this.visibilityHandler) {
+        document.removeEventListener('visibilitychange', this.visibilityHandler);
+        this.visibilityHandler = null;
+      }
+      if (this.interval) {
+        clearInterval(this.interval);
+        this.interval = null;
+      }
     },
   },
 });

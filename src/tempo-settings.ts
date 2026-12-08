@@ -324,7 +324,22 @@ export function mountTempoSettings() {
   window.ipcRenderer.on('refresh-in-app-menu', () => {
     if (dialog.open) refresh();
   });
+  let placeFrame: number | null = null;
+  const schedulePlaceTriggers = () => {
+    if (placeFrame !== null || document.hidden) return;
+    placeFrame = requestAnimationFrame(() => {
+      placeFrame = null;
+      placeTriggers();
+    });
+  };
+
   loadVersion();
   placeTriggers();
-  new MutationObserver(placeTriggers).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(schedulePlaceTriggers).observe(document.body, {
+    childList: true,
+    subtree: true,
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) schedulePlaceTriggers();
+  });
 }

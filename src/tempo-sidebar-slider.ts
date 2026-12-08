@@ -529,9 +529,19 @@ export function initTempoSidebarSlider(): void {
     }
   }
 
+  let syncFrame: number | null = null;
+  const scheduleScanAndSyncAll = () => {
+    if (syncFrame !== null || document.hidden) return;
+    syncFrame = requestAnimationFrame(() => {
+      syncFrame = null;
+      scanAndSyncAll();
+    });
+  };
+
   win.__tempoSidebarSliderRefresh = scanAndSyncAll;
 
   const observer = new MutationObserver((mutations) => {
+    if (document.hidden) return;
     let shouldSync = false;
     for (const mutation of mutations) {
       if (mutation.type === 'attributes') {
@@ -548,12 +558,19 @@ export function initTempoSidebarSlider(): void {
           break;
         }
       } else if (mutation.type === 'childList') {
-        shouldSync = true;
-        break;
+        const target = mutation.target;
+        if (
+          target instanceof Element &&
+          (target.closest('ytmusic-guide-section-renderer, ytmusic-guide-renderer, ytmusic-mini-guide-renderer') ||
+            target.matches('ytmusic-app, ytmusic-app-layout'))
+        ) {
+          shouldSync = true;
+          break;
+        }
       }
     }
     if (shouldSync) {
-      scanAndSyncAll();
+      scheduleScanAndSyncAll();
     }
   });
 
@@ -583,6 +600,9 @@ export function initTempoSidebarSlider(): void {
   }
 
   window.addEventListener('resize', () => {
-    scanAndSyncAll();
+    scheduleScanAndSyncAll();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleScanAndSyncAll();
   });
 }

@@ -1,6 +1,10 @@
 appId: "local.tempo.desktop"
 productName: "Tempo Desktop"
 npmRebuild: false
+publish:
+  provider: github
+  owner: Jarondro
+  repo: Tempo-desktop
 electronLanguages:
   - cs
   - en-US
@@ -13,7 +17,6 @@ files:
   - '!node_modules'
   - 'node_modules/custom-electron-prompt/**'
   - 'node_modules/@ghostery/adblocker-electron-preload/**'
-  - 'node_modules/@ffmpeg.wasm/core-mt/**'
   - '!node_modules/**/*.map'
   - '!node_modules/**/*.ts'
 asarUnpack:
@@ -36,7 +39,7 @@ win:
     - target: portable
       arch:
         - x64
-  compression: maximum
+  compression: normal
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

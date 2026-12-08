@@ -1,0 +1,4205 @@
+(() => {
+  if (window.__tempoNativeSpotifyUiInstalled) return;
+  window.__tempoNativeSpotifyUiInstalled = true;
+
+  const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  /* =========================================================================
+     Persistent Local Preferences (Native Spotify Tempo Enhancements)
+     ========================================================================= */
+  function parseInjectedBool(val, fallback) {
+    if (val === true || val === 'true' || val === '1') return true;
+    if (val === false || val === 'false' || val === '0') return false;
+    return fallback;
+  }
+
+  const INJECTED_ADBLOCK_DEFAULT = parseInjectedBool('__TEMPO_ADBLOCK_DEFAULT__', true);
+  const INJECTED_HIDE_UPGRADE_DEFAULT = parseInjectedBool('__TEMPO_HIDE_UPGRADE_DEFAULT__', true);
+  const INJECTED_ADBLOCK_SYNC_REV = '__TEMPO_ADBLOCK_SYNC_REV__';
+
+  const STORAGE_KEYS = {
+    animEnabled: 'tempo-native-anim-enabled',
+    qualityPillEnabled: 'tempo-native-quality-pill',
+    adBlockEnabled: 'tempo-native-adblock-enabled',
+    hideUpgradeEnabled: 'tempo-native-hide-upgrade',
+    audioAdGuardEnabled: 'tempo-native-ad-audio-guard',
+    adBlockSyncRev: 'tempo-native-adblock-sync-rev',
+  };
+
+  function readBool(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v === '1' || v === 'true') return true;
+      if (v === '0' || v === 'false') return false;
+    } catch {}
+    return fallback;
+  }
+
+  function writeBool(key, value) {
+    try {
+      localStorage.setItem(key, value ? '1' : '0');
+    } catch {}
+  }
+
+  function syncInjectedAdBlockPrefs() {
+    try {
+      if (!/^\d+$/.test(INJECTED_ADBLOCK_SYNC_REV)) return;
+      const storedRev = localStorage.getItem(STORAGE_KEYS.adBlockSyncRev);
+      if (storedRev !== INJECTED_ADBLOCK_SYNC_REV) {
+        if (storedRev !== null || INJECTED_ADBLOCK_SYNC_REV !== '0') {
+          writeBool(STORAGE_KEYS.adBlockEnabled, INJECTED_ADBLOCK_DEFAULT);
+          writeBool(STORAGE_KEYS.hideUpgradeEnabled, INJECTED_HIDE_UPGRADE_DEFAULT);
+        }
+        localStorage.setItem(STORAGE_KEYS.adBlockSyncRev, INJECTED_ADBLOCK_SYNC_REV);
+      }
+    } catch {}
+  }
+  syncInjectedAdBlockPrefs();
+
+  const prefs = {
+    animEnabled: readBool(STORAGE_KEYS.animEnabled, true),
+    qualityPillEnabled: readBool(STORAGE_KEYS.qualityPillEnabled, true),
+    adBlockEnabled: readBool(STORAGE_KEYS.adBlockEnabled, INJECTED_ADBLOCK_DEFAULT),
+    hideUpgradeEnabled: readBool(STORAGE_KEYS.hideUpgradeEnabled, INJECTED_HIDE_UPGRADE_DEFAULT),
+    audioAdGuardEnabled: readBool(STORAGE_KEYS.audioAdGuardEnabled, true),
+  };
+
+  /* =========================================================================
+     AdBlock Engine: Early Network Filter, Protobuf Codec, Native Esperanto
+     Slots & ProductState Overrides, Audio Ad Safety Net
+     ========================================================================= */
+  const AD_REQUEST_RE =
+    /^https?:\/\/([^/]+\.)?(ads-fa\.spotify\.com|ads\.spotify\.com|admocker\.spotify\.com|adstudio-assets\.scdn\.co|adeventtracker\.spotify\.com|pixel\.spotify\.com|pixel-static\.spotify\.com|analytics\.spotify\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|imasdk\.googleapis\.com|adxcel\.com|amillionads\.com|2mdn\.net)(\/|$)|\/ad-logic\/|\/ads-identity-web-enricher\/|open\.spotifycdn\.com\/cdn\/(js\/retargeting-pixels|js\/gtm|templates\/leaderboard)/i;
+  const AD_MEDIA_SRC_RE = /(\/mp3-ad\/|adstudio-assets\.scdn\.co|spclient\.wg\.spotify\.com\/ad-logic\/)/i;
+  const AD_CARD_CONTAINER_SELECTOR =
+    '[data-testid="home-ads-container"], [data-testid="home-ad-card"], [data-testid="home-ad-video-asset"], [data-testid="leaderboard-ad-element"], #leaderboard-ad-element, [data-testid="billboard-ad"], [data-testid="hpto-ad"], [data-testid="ad-slot"]';
+  const FALLBACK_AD_SLOTS = [
+    'audio',
+    'billboard',
+    'leaderboard',
+    'sponsored-playlist',
+    'stream',
+    'hpto',
+    'embedded-npv',
+    'watchnow',
+    'midroll-watch-feed',
+  ];
+
+  const adBlockRuntime = {
+    applyGen: 0,
+    productStatePatched: false,
+    productStateSubWired: false,
+    originalSlotEnabled: new Map(),
+    disabledSlotIds: new Set(),
+    disabledManagers: new Set(),
+    blockedRequests: 0,
+    handledAudioAds: 0,
+    lastStatusSync: 0,
+    reapplyTimer: 0,
+  };
+
+  const adAudioGuard = {
+    mutedByGuard: false,
+    prevMuted: false,
+    lastAdId: '',
+    lastSkipAt: 0,
+    skipAttemptsForAd: 0,
+  };
+
+  let statusSyncQueued = false;
+  function scheduleAdBlockStatusSync() {
+    if (statusSyncQueued) return;
+    statusSyncQueued = true;
+    requestAnimationFrame(() => {
+      statusSyncQueued = false;
+      updateAdBlockDialogStatus();
+    });
+  }
+
+  function isBlockedAdUrl(url) {
+    return typeof url === 'string' && url.length > 0 && AD_REQUEST_RE.test(url);
+  }
+
+  function buildSyntheticAdResponse(url) {
+    let body = '{}';
+    let contentType = 'application/json; charset=utf-8';
+    if (url.includes('/cdn/js/') || /\.js(\?|$)/i.test(url)) {
+      body = '/* blocked by Tempo */\n';
+      contentType = 'application/javascript; charset=utf-8';
+    } else if (url.includes('/cdn/templates/') || /\.html(\?|$)/i.test(url)) {
+      body = '<!doctype html><html><body></body></html>';
+      contentType = 'text/html; charset=utf-8';
+    }
+    return new Response(body, {
+      status: 200,
+      statusText: 'OK',
+      headers: { 'content-type': contentType, 'cache-control': 'no-store' },
+    });
+  }
+
+  // Install early network filters before Spotify's bundle runs
+  const origSendBeacon =
+    typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function'
+      ? navigator.sendBeacon.bind(navigator)
+      : null;
+  if (origSendBeacon) {
+    try {
+      navigator.sendBeacon = function tempoAdSendBeacon(url) {
+        if (prefs.adBlockEnabled && isBlockedAdUrl(url)) {
+          adBlockRuntime.blockedRequests++;
+          scheduleAdBlockStatusSync();
+          return true;
+        }
+        return origSendBeacon.apply(navigator, arguments);
+      };
+    } catch {}
+  }
+
+  const origFetch = typeof window.fetch === 'function' ? window.fetch : null;
+  if (origFetch) {
+    try {
+      window.fetch = function tempoAdFetch(input, init) {
+        if (!prefs.adBlockEnabled) return origFetch.apply(this, arguments);
+        const url =
+          typeof input === 'string'
+            ? input
+            : input && typeof input.url === 'string'
+              ? input.url
+              : '';
+        if (isBlockedAdUrl(url)) {
+          adBlockRuntime.blockedRequests++;
+          scheduleAdBlockStatusSync();
+          return Promise.resolve(buildSyntheticAdResponse(url));
+        }
+
+        const isPathfinder =
+          url && (url.includes('/pathfinder/') || url.includes('api-partner.spotify.com'));
+        if (!isPathfinder) {
+          return origFetch.apply(this, arguments);
+        }
+
+        let isAccountAttrs =
+          url.includes('accountAttributes') ||
+          (init && typeof init.body === 'string' && init.body.includes('accountAttributes'));
+        let reqBodyPromise = null;
+        if (
+          !isAccountAttrs &&
+          typeof Request !== 'undefined' &&
+          input instanceof Request &&
+          input.method === 'POST'
+        ) {
+          try {
+            reqBodyPromise = input.clone().text().catch(() => '');
+          } catch {}
+        }
+
+        const fetchPromise = origFetch.apply(this, arguments);
+        if (!isAccountAttrs && !reqBodyPromise) {
+          return fetchPromise;
+        }
+
+        return fetchPromise.then(async (response) => {
+          try {
+            if (!prefs.adBlockEnabled || !response || !response.ok) return response;
+            if (!isAccountAttrs && reqBodyPromise) {
+              const reqText = await reqBodyPromise;
+              isAccountAttrs = reqText.includes('accountAttributes');
+            }
+            if (!isAccountAttrs) return response;
+            const payload = await response.clone().json();
+            const attrs = payload && payload.data && payload.data.me && payload.data.me.account && payload.data.me.account.attributes;
+            if (attrs && typeof attrs === 'object' && attrs.ads === true) {
+              attrs.ads = false;
+              const headers = new Headers(response.headers);
+              headers.delete('content-length');
+              return new Response(JSON.stringify(payload), {
+                status: response.status,
+                statusText: response.statusText,
+                headers,
+              });
+            }
+          } catch {}
+          return response;
+        });
+      };
+    } catch {}
+  }
+
+  if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype) {
+    const origXhrOpen = XMLHttpRequest.prototype.open;
+    const origXhrSend = XMLHttpRequest.prototype.send;
+    try {
+      XMLHttpRequest.prototype.open = function tempoAdXhrOpen(method, url) {
+        this.__tempoAdUrl = typeof url === 'string' ? url : url ? String(url) : '';
+        return origXhrOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function tempoAdXhrSend() {
+        const url = this.__tempoAdUrl || '';
+        if (prefs.adBlockEnabled && isBlockedAdUrl(url)) {
+          adBlockRuntime.blockedRequests++;
+          scheduleAdBlockStatusSync();
+          const xhr = this;
+          const body = url.includes('/cdn/templates/')
+            ? '<!doctype html><html><body></body></html>'
+            : url.includes('/cdn/js/')
+              ? '/* blocked by Tempo */\n'
+              : '{}';
+          try {
+            Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
+            Object.defineProperty(xhr, 'status', { configurable: true, get: () => 200 });
+            Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => 'OK' });
+            Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => body });
+            Object.defineProperty(xhr, 'response', {
+              configurable: true,
+              get: () => (xhr.responseType === 'json' ? {} : body),
+            });
+          } catch {}
+          queueMicrotask(() => {
+            try {
+              xhr.dispatchEvent(new Event('readystatechange'));
+              xhr.dispatchEvent(new ProgressEvent('load'));
+              xhr.dispatchEvent(new ProgressEvent('loadend'));
+            } catch {}
+          });
+          return;
+        }
+        return origXhrSend.apply(this, arguments);
+      };
+    } catch {}
+  }
+
+  // Minimal Protobuf Codec for Spotify Esperanto Ads & ProductState Services
+  const pbEncoder = new TextEncoder();
+  const pbDecoder = new TextDecoder();
+
+  function pbEncodeVarint(value) {
+    const out = [];
+    let v = Math.max(0, Math.floor(Number(value) || 0));
+    while (v >= 0x80) {
+      out.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
+    out.push(v & 0x7f);
+    return new Uint8Array(out);
+  }
+
+  function pbConcat(parts) {
+    let total = 0;
+    for (let i = 0; i < parts.length; i++) total += parts[i].length;
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < parts.length; i++) {
+      merged.set(parts[i], offset);
+      offset += parts[i].length;
+    }
+    return merged;
+  }
+
+  function pbStringField(fieldNum, str) {
+    const data = pbEncoder.encode(String(str));
+    return pbConcat([pbEncodeVarint((fieldNum << 3) | 2), pbEncodeVarint(data.length), data]);
+  }
+
+  function pbBytesField(fieldNum, bytes) {
+    return pbConcat([pbEncodeVarint((fieldNum << 3) | 2), pbEncodeVarint(bytes.length), bytes]);
+  }
+
+  function pbVarintField(fieldNum, val) {
+    return pbConcat([pbEncodeVarint((fieldNum << 3) | 0), pbEncodeVarint(val)]);
+  }
+
+  function pbReadVarint(buf, pos, end) {
+    let val = 0;
+    let mult = 1;
+    let count = 0;
+    while (pos < end && count < 10) {
+      const b = buf[pos++];
+      if (count < 7) val += (b & 0x7f) * mult;
+      mult *= 128;
+      count++;
+      if ((b & 0x80) === 0) return { val, pos };
+    }
+    return null;
+  }
+
+  function pbSkipField(buf, pos, end, wireType) {
+    if (wireType === 0) {
+      const v = pbReadVarint(buf, pos, end);
+      return v ? v.pos : end;
+    }
+    if (wireType === 1) return Math.min(end, pos + 8);
+    if (wireType === 2) {
+      const len = pbReadVarint(buf, pos, end);
+      return len ? Math.min(end, len.pos + len.val) : end;
+    }
+    if (wireType === 5) return Math.min(end, pos + 4);
+    return end;
+  }
+
+  function pbDecodeSlotSettingsEntry(buf) {
+    let pos = 0;
+    const end = buf.length;
+    const entry = { id: '', enabled: false };
+    while (pos < end) {
+      const tag = pbReadVarint(buf, pos, end);
+      if (!tag || tag.val === 0) break;
+      pos = tag.pos;
+      const field = tag.val >>> 3;
+      const wire = tag.val & 7;
+      if (field === 1 && wire === 2) {
+        const len = pbReadVarint(buf, pos, end);
+        if (!len) break;
+        const sliceEnd = Math.min(end, len.pos + len.val);
+        entry.id = pbDecoder.decode(buf.subarray(len.pos, sliceEnd));
+        pos = sliceEnd;
+      } else if (field === 2 && wire === 0) {
+        const v = pbReadVarint(buf, pos, end);
+        if (!v) break;
+        entry.enabled = v.val !== 0;
+        pos = v.pos;
+      } else {
+        pos = pbSkipField(buf, pos, end, wire);
+      }
+    }
+    return entry;
+  }
+
+  function pbDecodeGetSlotSettingsResponse(raw) {
+    const buf =
+      raw instanceof Uint8Array
+        ? raw
+        : ArrayBuffer.isView(raw)
+          ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+          : new Uint8Array(raw || 0);
+    const list = [];
+    let pos = 0;
+    const end = buf.length;
+    while (pos < end) {
+      const tag = pbReadVarint(buf, pos, end);
+      if (!tag || tag.val === 0) break;
+      pos = tag.pos;
+      const field = tag.val >>> 3;
+      const wire = tag.val & 7;
+      if (field === 1 && wire === 2) {
+        const len = pbReadVarint(buf, pos, end);
+        if (!len) break;
+        const sliceEnd = Math.min(end, len.pos + len.val);
+        const entry = pbDecodeSlotSettingsEntry(buf.subarray(len.pos, sliceEnd));
+        if (entry.id) list.push(entry);
+        pos = sliceEnd;
+      } else {
+        pos = pbSkipField(buf, pos, end, wire);
+      }
+    }
+    return list;
+  }
+
+  function pbDecodeGetSlotsResponse(raw) {
+    const buf =
+      raw instanceof Uint8Array
+        ? raw
+        : ArrayBuffer.isView(raw)
+          ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+          : new Uint8Array(raw || 0);
+    const ids = [];
+    let pos = 0;
+    const end = buf.length;
+    while (pos < end) {
+      const tag = pbReadVarint(buf, pos, end);
+      if (!tag || tag.val === 0) break;
+      pos = tag.pos;
+      const field = tag.val >>> 3;
+      const wire = tag.val & 7;
+      if (field === 1 && wire === 2) {
+        const len = pbReadVarint(buf, pos, end);
+        if (!len) break;
+        const sliceEnd = Math.min(end, len.pos + len.val);
+        const inner = buf.subarray(len.pos, sliceEnd);
+        let p2 = 0;
+        while (p2 < inner.length) {
+          const t2 = pbReadVarint(inner, p2, inner.length);
+          if (!t2 || t2.val === 0) break;
+          p2 = t2.pos;
+          const f2 = t2.val >>> 3;
+          const w2 = t2.val & 7;
+          if (f2 === 1 && w2 === 2) {
+            const l2 = pbReadVarint(inner, p2, inner.length);
+            if (!l2) break;
+            const innerEnd = Math.min(inner.length, l2.pos + l2.val);
+            const id = pbDecoder.decode(inner.subarray(l2.pos, innerEnd));
+            if (id) ids.push(id);
+            p2 = innerEnd;
+          } else {
+            p2 = pbSkipField(inner, p2, inner.length, w2);
+          }
+        }
+        pos = sliceEnd;
+      } else {
+        pos = pbSkipField(buf, pos, end, wire);
+      }
+    }
+    return ids;
+  }
+
+  function pbEncodeUpdateSlotEnabled(slotId, enabled) {
+    return pbConcat([pbStringField(1, slotId), pbVarintField(2, enabled ? 1 : 0)]);
+  }
+
+  function pbEncodeClearSlot(slotId) {
+    return pbStringField(1, slotId);
+  }
+
+  function pbEncodePutOverridesValues(pairs) {
+    const parts = [];
+    for (const [k, v] of Object.entries(pairs)) {
+      const entry = pbConcat([pbStringField(1, k), pbStringField(2, v)]);
+      parts.push(pbBytesField(1, entry));
+    }
+    return pbConcat(parts);
+  }
+
+  function pbEncodeDelOverridesValues(keys) {
+    return pbConcat(keys.map((k) => pbStringField(1, k)));
+  }
+
+  function isDomAdCardMedia(el) {
+    if (!el || !(el instanceof HTMLMediaElement)) return false;
+    if (typeof el.closest === 'function' && el.closest(AD_CARD_CONTAINER_SELECTOR)) {
+      return true;
+    }
+    const src = el.currentSrc || el.getAttribute('src') || el.src || '';
+    return Boolean(src && AD_MEDIA_SRC_RE.test(src));
+  }
+
+  function silenceDomAdCards() {
+    if (!prefs.adBlockEnabled || !document.body) return;
+    const mediaList = document.querySelectorAll('audio, video');
+    for (let i = 0; i < mediaList.length; i++) {
+      const el = mediaList[i];
+      if (isDomAdCardMedia(el)) {
+        try {
+          el.muted = true;
+          if (!el.paused) el.pause();
+        } catch {}
+      }
+    }
+  }
+
+  if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
+    const origMediaPlay = HTMLMediaElement.prototype.play;
+    if (typeof origMediaPlay === 'function') {
+      try {
+        HTMLMediaElement.prototype.play = function tempoAdMediaPlay() {
+          if (prefs.adBlockEnabled && isDomAdCardMedia(this)) {
+            try {
+              this.muted = true;
+            } catch {}
+            return Promise.resolve();
+          }
+          return origMediaPlay.apply(this, arguments);
+        };
+      } catch {}
+    }
+  }
+
+  function applyRootAttrs() {
+    const root = document.documentElement;
+    if (!root) return;
+    if (prefs.animEnabled) {
+      root.removeAttribute('data-tempo-anim');
+    } else {
+      root.setAttribute('data-tempo-anim', 'off');
+    }
+    if (prefs.adBlockEnabled) {
+      root.setAttribute('data-tempo-adblock', 'on');
+    } else {
+      root.removeAttribute('data-tempo-adblock');
+    }
+    if (prefs.adBlockEnabled && prefs.hideUpgradeEnabled) {
+      root.setAttribute('data-tempo-hide-upgrade', 'on');
+    } else {
+      root.removeAttribute('data-tempo-hide-upgrade');
+    }
+  }
+  applyRootAttrs();
+
+  document.addEventListener(
+    'play',
+    (event) => {
+      if (!prefs.adBlockEnabled) return;
+      const el = event && event.target;
+      if (isDomAdCardMedia(el)) {
+        try {
+          el.muted = true;
+          if (!el.paused) el.pause();
+        } catch {}
+      }
+    },
+    true,
+  );
+
+  function applyVisualPrefs() {
+    applyRootAttrs();
+    qualityBtn.hidden = !prefs.qualityPillEnabled;
+    if (!prefs.qualityPillEnabled && qualityOpen) {
+      setQualityOpen(false);
+    }
+    settingsButton.title = prefs.adBlockEnabled
+      ? 'Nastavení Tempa · Blokování reklam aktivní'
+      : 'Nastavení Tempa';
+    if (typeof syncAmbientState === 'function') {
+      syncAmbientState();
+    }
+  }
+
+  /* =========================================================================
+     Dynamic Album-Art Ambient Extractor (24x24 Canvas, Dual-Tone, 32-LRU)
+     Smooth GPU-Composited Crossfade Layer for Spotify Now-Playing Bar
+     ========================================================================= */
+  const AMBIENT_SAMPLE_SIZE = 24;
+  const AMBIENT_BUCKETS = 18;
+  const AMBIENT_MAX_CACHE = 32;
+  const DEFAULT_NEUTRAL_PALETTE = {
+    accent: 'hsl(220 14% 76%)',
+    accentRgb: '188, 194, 206',
+    ambient1Rgb: '148, 158, 180',
+    ambient2Rgb: '112, 122, 146',
+    isNeutral: true,
+  };
+
+  function spRgbToHsl(r, g, b) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h;
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+    else if (max === gn) h = ((bn - rn) / d + 2) * 60;
+    else h = ((rn - gn) / d + 4) * 60;
+    return [h, s, l];
+  }
+
+  function spHslToRgb(h, s, l) {
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const hp = (((h % 360) + 360) % 360) / 60;
+    const x = c * (1 - Math.abs((hp % 2) - 1));
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (hp < 1) { r1 = c; g1 = x; }
+    else if (hp < 2) { r1 = x; g1 = c; }
+    else if (hp < 3) { g1 = c; b1 = x; }
+    else if (hp < 4) { g1 = x; b1 = c; }
+    else if (hp < 5) { r1 = x; b1 = c; }
+    else { r1 = c; b1 = x; }
+    const m = l - c / 2;
+    return [
+      Math.round((r1 + m) * 255),
+      Math.round((g1 + m) * 255),
+      Math.round((b1 + m) * 255),
+    ];
+  }
+
+  function buildSpotifyAmbientPalette(primaryHue, secondaryHue) {
+    if (primaryHue === null || !Number.isFinite(primaryHue)) {
+      return DEFAULT_NEUTRAL_PALETTE;
+    }
+    const h1 = Math.round(((primaryHue % 360) + 360) % 360);
+    const h2 =
+      secondaryHue !== null && Number.isFinite(secondaryHue)
+        ? Math.round(((secondaryHue % 360) + 360) % 360)
+        : (h1 + 26) % 360;
+
+    // Restrained, editorial saturation & luminance so colors feel rich and natural, never neon.
+    const isBrightBand = h1 >= 44 && h1 <= 168;
+    const accentS = isBrightBand ? 0.56 : 0.64;
+    const accentL = isBrightBand ? 0.60 : 0.66;
+    const [ar, ag, ab] = spHslToRgb(h1, accentS, accentL);
+
+    const amb1L = isBrightBand ? 0.46 : 0.50;
+    const [a1r, a1g, a1b] = spHslToRgb(h1, 0.62, amb1L);
+
+    const isBright2 = h2 >= 44 && h2 <= 168;
+    const amb2L = isBright2 ? 0.42 : 0.46;
+    const [a2r, a2g, a2b] = spHslToRgb(h2, 0.54, amb2L);
+
+    return {
+      accent: `hsl(${h1} ${Math.round(accentS * 100)}% ${Math.round(accentL * 100)}%)`,
+      accentRgb: `${ar}, ${ag}, ${ab}`,
+      ambient1Rgb: `${a1r}, ${a1g}, ${a1b}`,
+      ambient2Rgb: `${a2r}, ${a2g}, ${a2b}`,
+      isNeutral: false,
+    };
+  }
+
+  function extractDualHuesFromImage(img, ctx) {
+    ctx.clearRect(0, 0, AMBIENT_SAMPLE_SIZE, AMBIENT_SAMPLE_SIZE);
+    ctx.drawImage(img, 0, 0, AMBIENT_SAMPLE_SIZE, AMBIENT_SAMPLE_SIZE);
+    const { data } = ctx.getImageData(0, 0, AMBIENT_SAMPLE_SIZE, AMBIENT_SAMPLE_SIZE);
+
+    const weights = new Float64Array(AMBIENT_BUCKETS);
+    const sinSum = new Float64Array(AMBIENT_BUCKETS);
+    const cosSum = new Float64Array(AMBIENT_BUCKETS);
+    let totalWeight = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 140) continue;
+      const [h, s, l] = spRgbToHsl(data[i], data[i + 1], data[i + 2]);
+      if (s < 0.16 || l < 0.11 || l > 0.89) continue;
+      const lightWeight = Math.max(0.16, 1 - Math.abs(l - 0.52) * 1.55);
+      const w = s * s * lightWeight;
+      const bucket = Math.floor((h / 360) * AMBIENT_BUCKETS) % AMBIENT_BUCKETS;
+      const rad = (h * Math.PI) / 180;
+      weights[bucket] += w;
+      sinSum[bucket] += Math.sin(rad) * w;
+      cosSum[bucket] += Math.cos(rad) * w;
+      totalWeight += w;
+    }
+
+    if (totalWeight < 1.8) return { primary: null, secondary: null };
+
+    const scores = new Float64Array(AMBIENT_BUCKETS);
+    let bestBucket = 0;
+    let bestScore = -1;
+    for (let b = 0; b < AMBIENT_BUCKETS; b++) {
+      const prev = (b + AMBIENT_BUCKETS - 1) % AMBIENT_BUCKETS;
+      const next = (b + 1) % AMBIENT_BUCKETS;
+      scores[b] = weights[b] + 0.35 * (weights[prev] + weights[next]);
+      if (scores[b] > bestScore) {
+        bestScore = scores[b];
+        bestBucket = b;
+      }
+    }
+    if (weights[bestBucket] <= 0) return { primary: null, secondary: null };
+
+    const primaryRad = Math.atan2(sinSum[bestBucket], cosSum[bestBucket]);
+    const primary = ((primaryRad * 180) / Math.PI + 360) % 360;
+
+    // Look for a distinct secondary hue at least 2 buckets away (~40°+) for rich natural 2-tone ambient
+    let secondBucket = -1;
+    let secondScore = 0;
+    for (let b = 0; b < AMBIENT_BUCKETS; b++) {
+      const dist = Math.min(
+        Math.abs(b - bestBucket),
+        AMBIENT_BUCKETS - Math.abs(b - bestBucket),
+      );
+      if (dist < 2) continue;
+      if (weights[b] > 0 && scores[b] > secondScore) {
+        secondScore = scores[b];
+        secondBucket = b;
+      }
+    }
+
+    let secondary = null;
+    if (secondBucket >= 0 && secondScore >= bestScore * 0.22) {
+      const secondRad = Math.atan2(sinSum[secondBucket], cosSum[secondBucket]);
+      secondary = ((secondRad * 180) / Math.PI + 360) % 360;
+    }
+    return { primary, secondary };
+  }
+
+  const ambientWrap = document.createElement('div');
+  ambientWrap.className = 'tempo-sp-ambient';
+  ambientWrap.setAttribute('aria-hidden', 'true');
+  const ambientLayerA = document.createElement('div');
+  ambientLayerA.className = 'tempo-sp-ambient-layer';
+  ambientLayerA.dataset.active = 'true';
+  const ambientLayerB = document.createElement('div');
+  ambientLayerB.className = 'tempo-sp-ambient-layer';
+  ambientLayerB.dataset.active = 'false';
+  ambientWrap.append(ambientLayerA, ambientLayerB);
+
+  const ambientState = {
+    canvas: null,
+    ctx: null,
+    cache: new Map(),
+    lastSrc: '',
+    lastPaletteKey: '',
+    activeLayerIndex: 0,
+    sampleSeq: 0,
+    currentPalette: DEFAULT_NEUTRAL_PALETTE,
+  };
+
+  function ensureAmbientCanvas() {
+    if (ambientState.ctx) return ambientState.ctx;
+    try {
+      const c = document.createElement('canvas');
+      c.width = AMBIENT_SAMPLE_SIZE;
+      c.height = AMBIENT_SAMPLE_SIZE;
+      ambientState.canvas = c;
+      ambientState.ctx = c.getContext('2d', { willReadFrequently: true });
+    } catch {}
+    return ambientState.ctx;
+  }
+
+  function buildAmbientLayerGradient(palette) {
+    const c1 = palette.ambient1Rgb;
+    const c2 = palette.ambient2Rgb;
+    const leftOp = palette.isNeutral ? 0.17 : 0.36;
+    const leftMid = palette.isNeutral ? 0.07 : 0.15;
+    const midOp = palette.isNeutral ? 0.10 : 0.19;
+    const midSoft = palette.isNeutral ? 0.04 : 0.075;
+    const rightOp = palette.isNeutral ? 0.075 : 0.13;
+    return (
+      `radial-gradient(ellipse 38% 195% at 6% 52%, rgba(${c1}, ${leftOp}) 0%, rgba(${c1}, ${leftMid}) 46%, transparent 78%), ` +
+      `radial-gradient(ellipse 48% 170% at 48% 8%, rgba(${c2}, ${midOp}) 0%, rgba(${c2}, ${midSoft}) 52%, transparent 82%), ` +
+      `radial-gradient(ellipse 28% 155% at 92% 62%, rgba(${c1}, ${rightOp}) 0%, transparent 76%)`
+    );
+  }
+
+  function applySpotifyPalette(palette) {
+    const pal = palette || DEFAULT_NEUTRAL_PALETTE;
+    const key = `${pal.accent}|${pal.ambient1Rgb}|${pal.ambient2Rgb}`;
+    ambientState.currentPalette = pal;
+
+    const root = document.documentElement;
+    if (root) {
+      root.style.setProperty('--tempo-sp-accent', pal.accent);
+      root.style.setProperty('--tempo-sp-accent-rgb', pal.accentRgb);
+      root.style.setProperty('--tempo-sp-ambient-1-rgb', pal.ambient1Rgb);
+      root.style.setProperty('--tempo-sp-ambient-2-rgb', pal.ambient2Rgb);
+    }
+
+    if (key === ambientState.lastPaletteKey) return;
+    ambientState.lastPaletteKey = key;
+
+    const nextBg = buildAmbientLayerGradient(pal);
+    const nextIdx = ambientState.activeLayerIndex === 0 ? 1 : 0;
+    const incoming = nextIdx === 0 ? ambientLayerA : ambientLayerB;
+    const outgoing = nextIdx === 0 ? ambientLayerB : ambientLayerA;
+
+    incoming.style.backgroundImage = nextBg;
+    // Commit paint before crossfade when supported
+    requestAnimationFrame(() => {
+      incoming.dataset.active = 'true';
+      outgoing.dataset.active = 'false';
+      ambientState.activeLayerIndex = nextIdx;
+    });
+  }
+
+  function normalizeSpotifyImageUrl(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    if (raw.startsWith('spotify:image:')) {
+      return `https://i.scdn.co/image/${raw.slice('spotify:image:'.length)}`;
+    }
+    if (raw.startsWith('https://') || raw.startsWith('http://')) {
+      return raw;
+    }
+    return '';
+  }
+
+  function resolveCurrentArtworkUrl(bar) {
+    if (bar) {
+      const widget =
+        bar.querySelector('[data-testid="now-playing-widget-v2"]') ||
+        bar.querySelector('[data-testid="now-playing-widget"]');
+      const img = widget ? widget.querySelector('img') : null;
+      const domSrc = normalizeSpotifyImageUrl(img && (img.currentSrc || img.getAttribute('src') || img.src));
+      if (domSrc) return domSrc;
+    }
+    try {
+      const st = state.playerApi && typeof state.playerApi.getState === 'function' ? state.playerApi.getState() : null;
+      const imgs = st && st.item && Array.isArray(st.item.images) ? st.item.images : null;
+      if (imgs && imgs.length > 0) {
+        // Prefer smallest cover thumbnail (~64px) for fastest sampling
+        const candidate = imgs[imgs.length - 1] || imgs[0];
+        const url = normalizeSpotifyImageUrl(candidate && candidate.url);
+        if (url) return url;
+      }
+    } catch {}
+    return '';
+  }
+
+  function cacheAmbientPalette(src, pal) {
+    if (ambientState.cache.size >= AMBIENT_MAX_CACHE) {
+      const firstKey = ambientState.cache.keys().next().value;
+      if (firstKey !== undefined) ambientState.cache.delete(firstKey);
+    }
+    ambientState.cache.set(src, pal);
+  }
+
+  function sampleSpotifyArtwork(bar, force) {
+    if (!prefs.animEnabled) return;
+    const src = resolveCurrentArtworkUrl(bar);
+    if (!src) {
+      if (!ambientState.lastPaletteKey) applySpotifyPalette(DEFAULT_NEUTRAL_PALETTE);
+      return;
+    }
+    if (!force && src === ambientState.lastSrc) return;
+    ambientState.lastSrc = src;
+
+    if (ambientState.cache.has(src)) {
+      applySpotifyPalette(ambientState.cache.get(src));
+      return;
+    }
+
+    const ctx = ensureAmbientCanvas();
+    if (!ctx || typeof Image === 'undefined') {
+      applySpotifyPalette(DEFAULT_NEUTRAL_PALETTE);
+      return;
+    }
+
+    const seq = ++ambientState.sampleSeq;
+    const loader = new Image();
+    loader.crossOrigin = 'anonymous';
+    loader.decoding = 'async';
+    loader.onload = () => {
+      if (seq !== ambientState.sampleSeq || !prefs.animEnabled) return;
+      try {
+        const { primary, secondary } = extractDualHuesFromImage(loader, ctx);
+        const pal = buildSpotifyAmbientPalette(primary, secondary);
+        cacheAmbientPalette(src, pal);
+        applySpotifyPalette(pal);
+      } catch {
+        cacheAmbientPalette(src, DEFAULT_NEUTRAL_PALETTE);
+        applySpotifyPalette(DEFAULT_NEUTRAL_PALETTE);
+      }
+    };
+    loader.onerror = () => {
+      if (seq === ambientState.sampleSeq) {
+        applySpotifyPalette(DEFAULT_NEUTRAL_PALETTE);
+      }
+    };
+    loader.src = src;
+  }
+
+  let observedArtBar = null;
+  const barArtObserver = new MutationObserver(() => {
+    if (!prefs.animEnabled || !observedArtBar) return;
+    sampleSpotifyArtwork(observedArtBar, false);
+  });
+
+  function ensureAmbientMounted(bar) {
+    if (!bar) {
+      if (ambientWrap.isConnected) ambientWrap.remove();
+      if (observedArtBar) {
+        barArtObserver.disconnect();
+        observedArtBar = null;
+      }
+      return;
+    }
+    // Tag Spotify's outer now-playing-bar grid shell so our full-bleed CSS removes its black outer gutter
+    const alreadyTaggedShell =
+      bar.parentElement &&
+      (bar.parentElement.getAttribute('data-tempo-npb-shell') === 'true' ||
+        (typeof bar.parentElement.closest === 'function' &&
+          Boolean(bar.parentElement.closest('[data-tempo-npb-shell="true"]'))));
+    if (!alreadyTaggedShell) {
+      let matchedShell = null;
+      let curShell = bar.parentElement;
+      for (let depth = 0; curShell && depth < 3; depth++) {
+        if (curShell === document.body || curShell === document.documentElement) break;
+        try {
+          const ga = getComputedStyle(curShell).gridArea || '';
+          if (ga.startsWith('now-playing-bar')) {
+            matchedShell = curShell;
+            break;
+          }
+        } catch {
+          break;
+        }
+        curShell = curShell.parentElement;
+      }
+      const targetShell =
+        matchedShell ||
+        (bar.parentElement &&
+        bar.parentElement !== document.body &&
+        bar.parentElement !== document.documentElement
+          ? bar.parentElement
+          : null);
+      if (targetShell && targetShell.getAttribute('data-tempo-npb-shell') !== 'true') {
+        targetShell.setAttribute('data-tempo-npb-shell', 'true');
+      }
+    }
+    if (ambientWrap.parentElement !== bar) {
+      bar.prepend(ambientWrap);
+    }
+    if (observedArtBar !== bar) {
+      barArtObserver.disconnect();
+      observedArtBar = bar;
+      try {
+        barArtObserver.observe(bar, {
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['src'],
+        });
+      } catch {}
+    }
+    if (!ambientState.lastPaletteKey) {
+      ambientLayerA.style.backgroundImage = buildAmbientLayerGradient(DEFAULT_NEUTRAL_PALETTE);
+      applySpotifyPalette(DEFAULT_NEUTRAL_PALETTE);
+    }
+  }
+
+  function syncAmbientState() {
+    ambientWrap.hidden = !prefs.animEnabled;
+    if (prefs.animEnabled) {
+      const bar = document.querySelector('[data-testid="now-playing-bar"]');
+      if (bar) {
+        ensureAmbientMounted(bar);
+        sampleSpotifyArtwork(bar, false);
+      }
+    }
+  }
+
+  /* =========================================================================
+     Native Spotify Quality Enum & Metadata (matches Spotify Desktop SettingsAPI)
+     streamingQuality (0..6):
+       0 = AUTOMATIC, 1 = LOW (~24k), 2 = MEDIUM (~96k),
+       3 = HIGH (~160k), 4 = VERY_HIGH (~320k), 5 = LOSSLESS, 6 = PETREL
+     maxSupportedQuality:
+       0 = STANDARD (up to 160k), 1 = VERY_HIGH (up to 320k), 2 = LOSSLESS
+     ========================================================================= */
+  const QUALITY_OPTIONS = [
+    {
+      value: 5,
+      id: 'lossless',
+      label: 'Lossless',
+      desc: 'Bezztrátový FLAC · až 24-bit / 44,1 kHz',
+      shortBadge: 'FLAC',
+      shortRate: '',
+      badgeText: 'FLAC',
+      minMsq: 2,
+      visualTier: 'lossless',
+    },
+    {
+      value: 4,
+      id: 'very_high',
+      label: 'Velmi vysoká',
+      desc: 'Nejvyšší komprimovaná kvalita · ~320 kbps Ogg',
+      shortBadge: 'HD',
+      shortRate: '320k',
+      badgeText: '320k Ogg',
+      minMsq: 1,
+      visualTier: 'high',
+    },
+    {
+      value: 3,
+      id: 'high',
+      label: 'Vysoká',
+      desc: 'Kvalitní poslech · ~160 kbps Ogg',
+      shortBadge: 'HQ',
+      shortRate: '160k',
+      badgeText: '160k Ogg',
+      minMsq: 0,
+      visualTier: 'high',
+    },
+    {
+      value: 2,
+      id: 'medium',
+      label: 'Normální',
+      desc: 'Vyvážená kvalita · ~96 kbps Ogg',
+      shortBadge: 'SD',
+      shortRate: '96k',
+      badgeText: '96k Ogg',
+      minMsq: 0,
+      visualTier: 'normal',
+    },
+    {
+      value: 1,
+      id: 'low',
+      label: 'Nízká',
+      desc: 'Úspora dat · ~24 kbps',
+      shortBadge: 'LQ',
+      shortRate: '24k',
+      badgeText: '24k',
+      minMsq: 0,
+      visualTier: 'low',
+    },
+    {
+      value: 0,
+      id: 'auto',
+      label: 'Automaticky',
+      desc: 'Přizpůsobí se rychlosti připojení',
+      shortBadge: 'AUTO',
+      shortRate: '',
+      badgeText: 'Auto',
+      minMsq: 0,
+      visualTier: 'normal',
+    },
+  ];
+
+  const QUALITY_BY_VALUE = new Map(QUALITY_OPTIONS.map((q) => [q.value, q]));
+
+  function mapPlaybackBitrateLevel(raw) {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === 'string') {
+      const s = raw.toLowerCase();
+      if (s.includes('lossless') || s.includes('petrel') || s.includes('flac')) {
+        return { label: 'Lossless (FLAC)', shortBadge: 'FLAC', shortRate: '', visualTier: 'lossless' };
+      }
+      if (s.includes('very_high') || s.includes('veryhigh') || s.includes('320')) {
+        return { label: 'Velmi vysoká (~320 kbps)', shortBadge: 'HD', shortRate: '320k', visualTier: 'high' };
+      }
+      if (s.includes('high') || s.includes('160')) {
+        return { label: 'Vysoká (~160 kbps)', shortBadge: 'HQ', shortRate: '160k', visualTier: 'high' };
+      }
+      if (s.includes('normal') || s.includes('medium') || s.includes('96')) {
+        return { label: 'Normální (~96 kbps)', shortBadge: 'SD', shortRate: '96k', visualTier: 'normal' };
+      }
+      if (s.includes('low') || s.includes('24')) {
+        return { label: 'Nízká (~24 kbps)', shortBadge: 'LQ', shortRate: '24k', visualTier: 'low' };
+      }
+      return null;
+    }
+    if (typeof raw === 'number') {
+      if (raw >= 5) return { label: 'Lossless (FLAC)', shortBadge: 'FLAC', shortRate: '', visualTier: 'lossless' };
+      if (raw === 4) return { label: 'Velmi vysoká (~320 kbps)', shortBadge: 'HD', shortRate: '320k', visualTier: 'high' };
+      if (raw === 3) return { label: 'Vysoká (~160 kbps)', shortBadge: 'HQ', shortRate: '160k', visualTier: 'high' };
+      if (raw === 2) return { label: 'Normální (~96 kbps)', shortBadge: 'SD', shortRate: '96k', visualTier: 'normal' };
+      if (raw === 1) return { label: 'Nízká (~24 kbps)', shortBadge: 'LQ', shortRate: '24k', visualTier: 'low' };
+    }
+    return null;
+  }
+
+  /* =========================================================================
+     Runtime API Discovery via React Fiber Context (zero hardcoded module IDs)
+     ========================================================================= */
+  const state = {
+    qualityApi: null,
+    playerApi: null,
+    playbackApi: null,
+    lifecycleApi: null,
+    nativeApi: null,
+    productStateApi: null,
+    esperantoTransport: null,
+    adManagers: null,
+    reduxStore: null,
+    refreshFromApi: null,
+    streamingQuality: 0,
+    maxSupportedQuality: 1,
+    autoAdjustQuality: true,
+    supportedFormatValues: new Set([0, 1, 2, 3, 4]),
+    playbackQuality: null,
+    isPlaying: false,
+    apiReady: false,
+    busy: false,
+  };
+
+  let qualityOpen = false;
+  let syncFrame = 0;
+
+  async function esperantoCallSingle(service, method, payload) {
+    const transport = state.esperantoTransport;
+    if (!transport || typeof transport.callSingle !== 'function') return null;
+    try {
+      return await transport.callSingle({
+        service,
+        method,
+        payload:
+          payload instanceof Uint8Array
+            ? payload
+            : ArrayBuffer.isView(payload)
+              ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+              : new Uint8Array(0),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyProductStateAdsOverride(enableBlock) {
+    const api = state.productStateApi;
+    const inner = api && api.productStateApi ? api.productStateApi : api;
+
+    if (enableBlock) {
+      if (inner && typeof inner.putOverridesValues === 'function') {
+        try {
+          await inner.putOverridesValues({ pairs: { ads: '0' } });
+          return true;
+        } catch {}
+      }
+      const res = await esperantoCallSingle(
+        'spotify.product_state.esperanto.proto.ProductState',
+        'PutOverridesValues',
+        pbEncodePutOverridesValues({ ads: '0' }),
+      );
+      return res !== null;
+    }
+
+    if (inner && typeof inner.delOverridesValues === 'function') {
+      try {
+        await inner.delOverridesValues({ keys: ['ads'] });
+        return true;
+      } catch {}
+    }
+    const res = await esperantoCallSingle(
+      'spotify.product_state.esperanto.proto.ProductState',
+      'DelOverridesValues',
+      pbEncodeDelOverridesValues(['ads']),
+    );
+    return res !== null;
+  }
+
+  function applyReactAdManagers(enableBlock) {
+    const mgrs = state.adManagers;
+    if (mgrs && typeof mgrs === 'object') {
+      if (enableBlock) {
+        try {
+          if (mgrs.adsCoreConnector && typeof mgrs.adsCoreConnector.hideHpto === 'function') {
+            mgrs.adsCoreConnector.hideHpto();
+          }
+        } catch {}
+        for (const key of ['audio', 'billboard', 'leaderboard', 'inStreamApi', 'sponsoredPlaylist', 'vto', 'hpto', 'embeddedAds']) {
+          const m = mgrs[key];
+          if (m && typeof m.disable === 'function') {
+            try {
+              m.disable();
+              adBlockRuntime.disabledManagers.add(key);
+            } catch {}
+          }
+        }
+      } else {
+        for (const key of Array.from(adBlockRuntime.disabledManagers)) {
+          const m = mgrs[key];
+          if (m && typeof m.enable === 'function') {
+            try {
+              m.enable();
+            } catch {}
+          }
+          adBlockRuntime.disabledManagers.delete(key);
+        }
+      }
+    }
+
+    if (state.reduxStore && typeof state.reduxStore.dispatch === 'function') {
+      try {
+        if (enableBlock) {
+          state.reduxStore.dispatch({ type: 'root/setAdsDisabled' });
+          state.reduxStore.dispatch({ type: 'root/setHptoHidden', payload: true });
+        }
+      } catch {}
+    }
+  }
+
+  function wireProductStateReenforcer(psApi) {
+    if (adBlockRuntime.productStateSubWired || !psApi) return;
+    const inner = psApi.productStateApi || psApi;
+    if (typeof inner.subValues !== 'function') return;
+    adBlockRuntime.productStateSubWired = true;
+    try {
+      inner.subValues({ keys: ['ads'] }, (val) => {
+        if (!prefs.adBlockEnabled) return;
+        const adsVal =
+          val && val.pairs && typeof val.pairs === 'object'
+            ? val.pairs.ads
+            : val && typeof val === 'object'
+              ? val.ads
+              : undefined;
+        if (adsVal === '1' || adsVal === true) {
+          window.clearTimeout(adBlockRuntime.reapplyTimer);
+          adBlockRuntime.reapplyTimer = window.setTimeout(() => {
+            if (prefs.adBlockEnabled) syncAdBlockEngine();
+          }, 120);
+        }
+      });
+    } catch {}
+  }
+
+  async function clearCoreAdSlots(slotIds) {
+    if (!state.esperantoTransport) return;
+    for (let i = 0; i < slotIds.length; i++) {
+      const slotId = slotIds[i];
+      await esperantoCallSingle(
+        'spotify.ads.esperanto.proto.Slots',
+        'ClearAllAds',
+        pbEncodeClearSlot(slotId),
+      );
+      await esperantoCallSingle(
+        'spotify.ads.esperanto.proto.Slots',
+        'ClearAvailableAds',
+        pbEncodeClearSlot(slotId),
+      );
+    }
+  }
+
+  async function syncAdBlockEngine() {
+    const gen = ++adBlockRuntime.applyGen;
+    applyVisualPrefs();
+
+    if (!prefs.adBlockEnabled) {
+      restoreAudioAdGuard();
+      applyReactAdManagers(false);
+      await applyProductStateAdsOverride(false);
+      if (gen !== adBlockRuntime.applyGen) return;
+      adBlockRuntime.productStatePatched = false;
+
+      if (state.esperantoTransport && adBlockRuntime.originalSlotEnabled.size > 0) {
+        for (const [slotId, wasEnabled] of adBlockRuntime.originalSlotEnabled.entries()) {
+          if (gen !== adBlockRuntime.applyGen) return;
+          if (wasEnabled) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateSlotEnabled',
+              pbEncodeUpdateSlotEnabled(slotId, true),
+            );
+          }
+        }
+      }
+      adBlockRuntime.disabledSlotIds.clear();
+      scheduleAdBlockStatusSync();
+      return;
+    }
+
+    silenceDomAdCards();
+    applyReactAdManagers(true);
+
+    const psOk = await applyProductStateAdsOverride(true);
+    if (gen !== adBlockRuntime.applyGen) return;
+    if (psOk) adBlockRuntime.productStatePatched = true;
+
+    if (state.esperantoTransport) {
+      const slotSet = new Set(FALLBACK_AD_SLOTS);
+      const settingsRes = await esperantoCallSingle(
+        'spotify.ads.esperanto.proto.Settings',
+        'getAllSlotSettings',
+        new Uint8Array(0),
+      );
+      if (gen !== adBlockRuntime.applyGen) return;
+      if (settingsRes) {
+        const entries = pbDecodeGetSlotSettingsResponse(settingsRes);
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (!adBlockRuntime.originalSlotEnabled.has(entry.id)) {
+            adBlockRuntime.originalSlotEnabled.set(entry.id, entry.enabled);
+          }
+          slotSet.add(entry.id);
+        }
+      }
+
+      const slotsRes = await esperantoCallSingle(
+        'spotify.ads.esperanto.proto.Slots',
+        'GetSlots',
+        new Uint8Array(0),
+      );
+      if (gen !== adBlockRuntime.applyGen) return;
+      if (slotsRes) {
+        const activeSlots = pbDecodeGetSlotsResponse(slotsRes);
+        for (let i = 0; i < activeSlots.length; i++) {
+          slotSet.add(activeSlots[i]);
+        }
+      }
+
+      for (const slotId of slotSet) {
+        if (gen !== adBlockRuntime.applyGen) return;
+        const upd = await esperantoCallSingle(
+          'spotify.ads.esperanto.proto.Settings',
+          'updateSlotEnabled',
+          pbEncodeUpdateSlotEnabled(slotId, false),
+        );
+        if (upd !== null) {
+          adBlockRuntime.disabledSlotIds.add(slotId);
+        }
+        await esperantoCallSingle(
+          'spotify.ads.esperanto.proto.Slots',
+          'ClearAllAds',
+          pbEncodeClearSlot(slotId),
+        );
+        await esperantoCallSingle(
+          'spotify.ads.esperanto.proto.Slots',
+          'ClearAvailableAds',
+          pbEncodeClearSlot(slotId),
+        );
+      }
+    }
+
+    if (gen === adBlockRuntime.applyGen) {
+      scheduleAdBlockStatusSync();
+    }
+  }
+
+  function isAdPlayerState(st) {
+    if (!st || typeof st !== 'object' || !st.item) return false;
+    const item = st.item;
+    if (item.type === 'ad') return true;
+    const uri = typeof item.uri === 'string' ? item.uri : '';
+    if (uri.startsWith('spotify:ad:')) return true;
+    if (item.provider === 'ad' || item.provider === 'ads') return true;
+    const meta = item.metadata;
+    if (meta && (meta.is_advertisement === 'true' || meta.is_advertisement === true)) {
+      return true;
+    }
+    return false;
+  }
+
+  function readNativeMuted() {
+    try {
+      const pb = state.playbackApi;
+      if (pb && typeof pb.getMuted === 'function') return Boolean(pb.getMuted());
+      if (pb && typeof pb.isMuted === 'function') return Boolean(pb.isMuted());
+    } catch {}
+    const volBtn = document.querySelector('[data-testid="volume-bar-toggle-mute-button"]');
+    if (volBtn) {
+      const label = (volBtn.getAttribute('aria-label') || '').toLowerCase();
+      if (label.includes('unmute') || label.includes('zrušit ztlumení') || label.includes('zapnout zvuk')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function setNativeMuted(muted) {
+    const pb = state.playbackApi;
+    if (pb) {
+      try {
+        if (typeof pb.setMuted === 'function') {
+          pb.setMuted(Boolean(muted));
+          return true;
+        }
+        if (muted && typeof pb.mute === 'function') {
+          pb.mute();
+          return true;
+        }
+        if (!muted && typeof pb.unmute === 'function') {
+          pb.unmute();
+          return true;
+        }
+      } catch {}
+    }
+    const pApi = state.playerApi;
+    if (pApi) {
+      try {
+        if (typeof pApi.setMuted === 'function') {
+          pApi.setMuted(Boolean(muted));
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
+  function restoreAudioAdGuard() {
+    if (!adAudioGuard.mutedByGuard) return;
+    adAudioGuard.mutedByGuard = false;
+    setNativeMuted(adAudioGuard.prevMuted);
+  }
+
+  function handlePlayerAdState(st) {
+    const isAd = isAdPlayerState(st);
+    if (!isAd || !prefs.adBlockEnabled || !prefs.audioAdGuardEnabled) {
+      if (!isAd) {
+        adAudioGuard.lastAdId = '';
+        adAudioGuard.skipAttemptsForAd = 0;
+      }
+      restoreAudioAdGuard();
+      return;
+    }
+
+    const adId = (st.item && (st.item.uid || st.item.uri)) || 'ad';
+    if (adId !== adAudioGuard.lastAdId) {
+      adAudioGuard.lastAdId = adId;
+      adAudioGuard.skipAttemptsForAd = 0;
+      adBlockRuntime.handledAudioAds++;
+      scheduleAdBlockStatusSync();
+    }
+
+    if (!adAudioGuard.mutedByGuard) {
+      adAudioGuard.prevMuted = readNativeMuted();
+      adAudioGuard.mutedByGuard = true;
+    }
+    setNativeMuted(true);
+
+    clearCoreAdSlots(['audio', 'stream', 'midroll-watch-feed']);
+
+    const now = Date.now();
+    if (
+      state.playerApi &&
+      typeof state.playerApi.skipToNext === 'function' &&
+      adAudioGuard.skipAttemptsForAd < 2 &&
+      now - adAudioGuard.lastSkipAt >= 1800
+    ) {
+      adAudioGuard.lastSkipAt = now;
+      adAudioGuard.skipAttemptsForAd++;
+      try {
+        Promise.resolve(state.playerApi.skipToNext()).catch(() => {});
+      } catch {}
+    }
+  }
+
+  function returnToYouTubeMusic() {
+    try {
+      if (state.playerApi && typeof state.playerApi.pause === 'function') {
+        state.playerApi.pause();
+      }
+    } catch {}
+    try {
+      if (state.lifecycleApi && typeof state.lifecycleApi.shutdown === 'function') {
+        state.lifecycleApi.shutdown();
+        return;
+      }
+    } catch {}
+    try {
+      window.close();
+    } catch {}
+  }
+
+  function discoverSpotifyApis(bar) {
+    if (
+      state.qualityApi &&
+      state.playerApi &&
+      state.playbackApi &&
+      state.lifecycleApi &&
+      state.nativeApi &&
+      state.productStateApi &&
+      state.esperantoTransport
+    ) {
+      return true;
+    }
+    if (!bar) return false;
+    const fiberKey = Object.keys(bar).find((k) => k.startsWith('__reactFiber$'));
+    if (!fiberKey) return false;
+
+    let cur = bar[fiberKey];
+    let steps = 0;
+    const seen = new Set();
+    let foundQuality = state.qualityApi;
+    let foundPlatform = null;
+    let adApisDiscovered = false;
+
+    while (cur && steps++ < 900) {
+      const val = cur.memoizedProps && cur.memoizedProps.value;
+      if (val && typeof val === 'object' && !seen.has(val)) {
+        seen.add(val);
+        if (!foundQuality && val.quality && val.quality.streamingQuality) {
+          foundQuality = val.quality;
+        }
+        if (!foundPlatform && typeof val.getRegistry === 'function') {
+          foundPlatform = val;
+        }
+        if (
+          !state.adManagers &&
+          (val.leaderboard || val.inStreamApi || val.adsCoreConnector || val.embeddedAds)
+        ) {
+          state.adManagers = val;
+          adApisDiscovered = true;
+        }
+        if (!state.reduxStore && val.store && typeof val.store.dispatch === 'function') {
+          state.reduxStore = val.store;
+          adApisDiscovered = true;
+        }
+      }
+      cur = cur.return;
+    }
+
+    if (foundQuality && !state.qualityApi) {
+      state.qualityApi = foundQuality;
+      wireQualityApi(foundQuality);
+    }
+
+    if (foundPlatform) {
+      try {
+        const reg = foundPlatform.getRegistry();
+        if (reg && reg._map && typeof reg._map.entries === 'function') {
+          for (const [sym] of reg._map.entries()) {
+            const name = String(sym);
+            if (!state.playerApi && name === 'Symbol(PlayerAPI)') {
+              const pApi = reg.resolve(sym);
+              if (pApi) {
+                state.playerApi = pApi;
+                wirePlayerApi(pApi);
+              }
+            } else if (!state.playbackApi && name === 'Symbol(PlaybackAPI)') {
+              state.playbackApi = reg.resolve(sym);
+            } else if (!state.lifecycleApi && name === 'Symbol(LifecycleAPI)') {
+              state.lifecycleApi = reg.resolve(sym);
+            } else if (!state.nativeApi && name === 'Symbol(NativeAPI)') {
+              state.nativeApi = reg.resolve(sym);
+              try {
+                if (state.nativeApi && typeof state.nativeApi.setWindowButtonsVisibility === 'function') {
+                  state.nativeApi.setWindowButtonsVisibility(false);
+                }
+              } catch {}
+            } else if (!state.productStateApi && name === 'Symbol(ProductStateAPI)') {
+              const psApi = reg.resolve(sym);
+              if (psApi) {
+                state.productStateApi = psApi;
+                wireProductStateReenforcer(psApi);
+                adApisDiscovered = true;
+              }
+            } else if (!state.esperantoTransport && name === 'Symbol(EsperantoTransport)') {
+              const transport = reg.resolve(sym);
+              if (transport) {
+                state.esperantoTransport = transport;
+                adApisDiscovered = true;
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (adApisDiscovered && prefs.adBlockEnabled) {
+      syncAdBlockEngine();
+    }
+
+    return Boolean(state.qualityApi);
+  }
+
+  function wireQualityApi(q) {
+    const normalizeQuality = (val) => {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return val === 6 ? 5 : val;
+      }
+      return 0;
+    };
+
+    const loadInitial = async () => {
+      try {
+        if (typeof q.getFormats === 'function') {
+          const formats = await q.getFormats();
+          if (Array.isArray(formats) && formats.length > 0) {
+            state.supportedFormatValues = new Set(
+              formats
+                .map((f) => (f && typeof f.quality === 'number' ? f.quality : -1))
+                .filter((n) => n >= 0),
+            );
+          }
+        }
+      } catch {}
+
+      try {
+        if (q.maxSupportedQuality && typeof q.maxSupportedQuality.getValue === 'function') {
+          const msq = await q.maxSupportedQuality.getValue();
+          if (typeof msq === 'number' && Number.isFinite(msq)) {
+            state.maxSupportedQuality = msq;
+          }
+        }
+      } catch {}
+
+      try {
+        if (q.streamingQuality && typeof q.streamingQuality.getValue === 'function') {
+          const sq = await q.streamingQuality.getValue();
+          state.streamingQuality = normalizeQuality(sq);
+        }
+      } catch {}
+
+      try {
+        if (q.autoAdjustQuality && typeof q.autoAdjustQuality.getValue === 'function') {
+          const autoAdj = await q.autoAdjustQuality.getValue();
+          state.autoAdjustQuality = Boolean(autoAdj);
+        }
+      } catch {}
+
+      state.apiReady = true;
+      scheduleQualitySync();
+    };
+
+    state.refreshFromApi = loadInitial;
+    loadInitial();
+
+    try {
+      if (q.streamingQuality && typeof q.streamingQuality.subValue === 'function') {
+        q.streamingQuality.subValue((val) => {
+          state.streamingQuality = normalizeQuality(val);
+          state.apiReady = true;
+          scheduleQualitySync();
+        });
+      }
+    } catch {}
+
+    try {
+      if (q.maxSupportedQuality && typeof q.maxSupportedQuality.subValue === 'function') {
+        q.maxSupportedQuality.subValue((val) => {
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            state.maxSupportedQuality = val;
+            scheduleQualitySync();
+          }
+        });
+      }
+    } catch {}
+
+    try {
+      if (q.autoAdjustQuality && typeof q.autoAdjustQuality.subValue === 'function') {
+        q.autoAdjustQuality.subValue((val) => {
+          state.autoAdjustQuality = Boolean(val);
+          scheduleQualitySync();
+        });
+      }
+    } catch {}
+  }
+
+  function wirePlayerApi(pApi) {
+    const updateFromState = (st) => {
+      if (!st || typeof st !== 'object') {
+        state.playbackQuality = null;
+        state.isPlaying = false;
+      } else {
+        state.playbackQuality = st.playbackQuality || null;
+        state.isPlaying = Boolean(st.item && !st.isPaused);
+      }
+      handlePlayerAdState(st);
+      if (prefs.animEnabled) {
+        const bar = document.querySelector('[data-testid="now-playing-bar"]');
+        sampleSpotifyArtwork(bar, false);
+      }
+      scheduleQualitySync();
+    };
+
+    try {
+      if (typeof pApi.getState === 'function') {
+        updateFromState(pApi.getState());
+      }
+    } catch {}
+
+    try {
+      const events = typeof pApi.getEvents === 'function' ? pApi.getEvents() : null;
+      if (events && typeof events.addListener === 'function') {
+        events.addListener('update', (ev) => {
+          updateFromState(ev && ev.data ? ev.data : pApi.getState && pApi.getState());
+        });
+      }
+    } catch {}
+  }
+
+  /* =========================================================================
+     Top-Bar Circular Buttons (#tempo-youtube-music & #tempo-spotify-settings)
+     + Tempo Settings Modal (#tempo-spotify-dialog)
+     ========================================================================= */
+  const ytmButton = document.createElement('button');
+  ytmButton.type = 'button';
+  ytmButton.id = 'tempo-youtube-music';
+  ytmButton.setAttribute('aria-label', 'YouTube Music');
+  ytmButton.title = 'Zpět do YouTube Music';
+  const ytmImg = document.createElement('img');
+  ytmImg.src = 'data:image/png;base64,__TEMPO_YOUTUBE_ICON__';
+  ytmImg.alt = '';
+  ytmButton.append(ytmImg);
+  ytmButton.addEventListener('click', (event) => {
+    event.stopPropagation();
+    returnToYouTubeMusic();
+  });
+
+  const settingsButton = document.createElement('button');
+  settingsButton.type = 'button';
+  settingsButton.id = 'tempo-spotify-settings';
+  settingsButton.setAttribute('aria-label', 'Nastavení Tempa');
+  settingsButton.setAttribute('aria-haspopup', 'dialog');
+  settingsButton.setAttribute('aria-controls', 'tempo-spotify-dialog');
+  settingsButton.title = 'Nastavení Tempa';
+  const gearSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  gearSvg.setAttribute('viewBox', '0 0 24 24');
+  gearSvg.setAttribute('aria-hidden', 'true');
+  const gearPath = document.createElementNS(gearSvg.namespaceURI, 'path');
+  gearPath.setAttribute(
+    'd',
+    'M10 3h4l.5 2.2 1.5.9 2.2-.7 2 3.5-1.7 1.6v2l1.7 1.6-2 3.5-2.2-.7-1.5.9L14 20h-4l-.5-2.2-1.5-.9-2.2.7-2-3.5 1.7-1.6v-2L3.8 9 5.8 5.5l2.2.7 1.5-.9L10 3Z',
+  );
+  const gearRing = document.createElementNS(gearSvg.namespaceURI, 'circle');
+  gearRing.setAttribute('cx', '12');
+  gearRing.setAttribute('cy', '11.5');
+  gearRing.setAttribute('r', '2.8');
+  gearSvg.append(gearPath, gearRing);
+  settingsButton.append(gearSvg);
+
+  // Settings Dialog
+  const settingsDialog = document.createElement('dialog');
+  settingsDialog.id = 'tempo-spotify-dialog';
+  settingsDialog.setAttribute('aria-labelledby', 'tempo-spotify-title');
+
+  const dlgHeader = document.createElement('header');
+  const dlgTitle = document.createElement('h2');
+  dlgTitle.id = 'tempo-spotify-title';
+  dlgTitle.textContent = 'Nastavení Tempa';
+  const dlgClose = document.createElement('button');
+  dlgClose.type = 'button';
+  dlgClose.className = 'tempo-dlg-close';
+  dlgClose.setAttribute('aria-label', 'Zavřít');
+  dlgClose.textContent = '×';
+  dlgClose.addEventListener('click', () => settingsDialog.close());
+  dlgHeader.append(dlgTitle, dlgClose);
+
+  // Section: Blokování reklam
+  const adCard = document.createElement('section');
+  adCard.className = 'tempo-dlg-card tempo-dlg-card--adblock';
+
+  const adCardHead = document.createElement('div');
+  adCardHead.className = 'tempo-dlg-card-head';
+  const adCardLabel = document.createElement('span');
+  adCardLabel.className = 'tempo-dlg-card-label';
+  adCardLabel.textContent = 'Blokování reklam';
+  const adStatusPill = document.createElement('span');
+  adStatusPill.className = 'tempo-dlg-pill';
+  adCardHead.append(adCardLabel, adStatusPill);
+
+  const adBlockRow = document.createElement('label');
+  adBlockRow.className = 'tempo-dlg-switch-row';
+  const adBlockCopy = document.createElement('span');
+  adBlockCopy.className = 'tempo-dlg-switch-copy';
+  const adBlockTitle = document.createElement('strong');
+  adBlockTitle.textContent = 'Blokování reklam ve Spotify';
+  const adBlockSub = document.createElement('small');
+  adBlockSub.textContent =
+    'Blokuje audio a video reklamy, bannery, sponzorované prvky a sledovací požadavky';
+  adBlockCopy.append(adBlockTitle, adBlockSub);
+  const adBlockCheckbox = document.createElement('input');
+  adBlockCheckbox.type = 'checkbox';
+  adBlockCheckbox.id = 'tempo-adblock-toggle';
+  adBlockCheckbox.className = 'tempo-dlg-switch';
+  adBlockCheckbox.setAttribute('role', 'switch');
+  adBlockCheckbox.checked = prefs.adBlockEnabled;
+  adBlockCheckbox.addEventListener('change', () => {
+    prefs.adBlockEnabled = adBlockCheckbox.checked;
+    writeBool(STORAGE_KEYS.adBlockEnabled, prefs.adBlockEnabled);
+    syncSettingsDialog();
+    syncAdBlockEngine();
+  });
+  adBlockRow.append(adBlockCopy, adBlockCheckbox);
+
+  const hideUpgradeRow = document.createElement('label');
+  hideUpgradeRow.className = 'tempo-dlg-switch-row tempo-dlg-switch-row--divider tempo-dlg-switch-row--sub';
+  const hideUpgradeCopy = document.createElement('span');
+  hideUpgradeCopy.className = 'tempo-dlg-switch-copy';
+  const hideUpgradeTitle = document.createElement('strong');
+  hideUpgradeTitle.textContent = 'Skrýt tlačítka a výzvy k Premium';
+  const hideUpgradeSub = document.createElement('small');
+  hideUpgradeSub.textContent = 'Odstraní tlačítko „Prozkoumat Premium“ a reklamní výzvy k upgradu';
+  hideUpgradeCopy.append(hideUpgradeTitle, hideUpgradeSub);
+  const hideUpgradeCheckbox = document.createElement('input');
+  hideUpgradeCheckbox.type = 'checkbox';
+  hideUpgradeCheckbox.id = 'tempo-hide-upgrade-toggle';
+  hideUpgradeCheckbox.className = 'tempo-dlg-switch';
+  hideUpgradeCheckbox.setAttribute('role', 'switch');
+  hideUpgradeCheckbox.checked = prefs.hideUpgradeEnabled;
+  hideUpgradeCheckbox.addEventListener('change', () => {
+    prefs.hideUpgradeEnabled = hideUpgradeCheckbox.checked;
+    writeBool(STORAGE_KEYS.hideUpgradeEnabled, prefs.hideUpgradeEnabled);
+    applyVisualPrefs();
+    updateAdBlockDialogStatus();
+  });
+  hideUpgradeRow.append(hideUpgradeCopy, hideUpgradeCheckbox);
+
+  const audioGuardRow = document.createElement('label');
+  audioGuardRow.className = 'tempo-dlg-switch-row tempo-dlg-switch-row--divider tempo-dlg-switch-row--sub';
+  const audioGuardCopy = document.createElement('span');
+  audioGuardCopy.className = 'tempo-dlg-switch-copy';
+  const audioGuardTitle = document.createElement('strong');
+  audioGuardTitle.textContent = 'Ztlumit a přeskočit případnou audio reklamu';
+  const audioGuardSub = document.createElement('small');
+  audioGuardSub.textContent =
+    'Záchranná pojistka: pokud se reklama přesto spustí, okamžitě ji ztlumí a zkusí přeskočit';
+  audioGuardCopy.append(audioGuardTitle, audioGuardSub);
+  const audioGuardCheckbox = document.createElement('input');
+  audioGuardCheckbox.type = 'checkbox';
+  audioGuardCheckbox.id = 'tempo-audio-ad-guard-toggle';
+  audioGuardCheckbox.className = 'tempo-dlg-switch';
+  audioGuardCheckbox.setAttribute('role', 'switch');
+  audioGuardCheckbox.checked = prefs.audioAdGuardEnabled;
+  audioGuardCheckbox.addEventListener('change', () => {
+    prefs.audioAdGuardEnabled = audioGuardCheckbox.checked;
+    writeBool(STORAGE_KEYS.audioAdGuardEnabled, prefs.audioAdGuardEnabled);
+    if (!prefs.audioAdGuardEnabled) {
+      restoreAudioAdGuard();
+    } else if (state.playerApi && typeof state.playerApi.getState === 'function') {
+      try {
+        handlePlayerAdState(state.playerApi.getState());
+      } catch {}
+    }
+    updateAdBlockDialogStatus();
+  });
+  audioGuardRow.append(audioGuardCopy, audioGuardCheckbox);
+
+  const adStatusNote = document.createElement('div');
+  adStatusNote.className = 'tempo-dlg-status';
+  adStatusNote.setAttribute('role', 'status');
+
+  adCard.append(adCardHead, adBlockRow, hideUpgradeRow, audioGuardRow, adStatusNote);
+
+  // Section: Vzhled a kvalita
+  const uiCard = document.createElement('section');
+  uiCard.className = 'tempo-dlg-card';
+
+  const uiCardHead = document.createElement('div');
+  uiCardHead.className = 'tempo-dlg-card-head';
+  const uiCardLabel = document.createElement('span');
+  uiCardLabel.className = 'tempo-dlg-card-label';
+  uiCardLabel.textContent = 'Vzhled a kvalita';
+  uiCardHead.append(uiCardLabel);
+
+  const animRow = document.createElement('label');
+  animRow.className = 'tempo-dlg-switch-row';
+  const animCopy = document.createElement('span');
+  animCopy.className = 'tempo-dlg-switch-copy';
+  const animTitle = document.createElement('strong');
+  animTitle.textContent = 'Moderní spodní lišta a dynamický ambient';
+  const animSub = document.createElement('small');
+  animSub.textContent =
+    'Živý ambient podle obalu alba, čistý moderní přehrávač, jemné animace a kolečko hlasitosti';
+  animCopy.append(animTitle, animSub);
+  const animCheckbox = document.createElement('input');
+  animCheckbox.type = 'checkbox';
+  animCheckbox.className = 'tempo-dlg-switch';
+  animCheckbox.setAttribute('role', 'switch');
+  animCheckbox.checked = prefs.animEnabled;
+  animCheckbox.addEventListener('change', () => {
+    prefs.animEnabled = animCheckbox.checked;
+    writeBool(STORAGE_KEYS.animEnabled, prefs.animEnabled);
+    applyVisualPrefs();
+  });
+  animRow.append(animCopy, animCheckbox);
+
+  const qPillRow = document.createElement('label');
+  qPillRow.className = 'tempo-dlg-switch-row tempo-dlg-switch-row--divider';
+  const qPillCopy = document.createElement('span');
+  qPillCopy.className = 'tempo-dlg-switch-copy';
+  const qPillTitle = document.createElement('strong');
+  qPillTitle.textContent = 'Kapsle kvality zvuku u přehrávače';
+  const qPillSub = document.createElement('small');
+  qPillSub.textContent = 'Rychlé přepínání 320 kbps / Lossless přímo ve spodní liště';
+  qPillCopy.append(qPillTitle, qPillSub);
+  const qPillCheckbox = document.createElement('input');
+  qPillCheckbox.type = 'checkbox';
+  qPillCheckbox.className = 'tempo-dlg-switch';
+  qPillCheckbox.setAttribute('role', 'switch');
+  qPillCheckbox.checked = prefs.qualityPillEnabled;
+  qPillCheckbox.addEventListener('change', () => {
+    prefs.qualityPillEnabled = qPillCheckbox.checked;
+    writeBool(STORAGE_KEYS.qualityPillEnabled, prefs.qualityPillEnabled);
+    applyVisualPrefs();
+  });
+  qPillRow.append(qPillCopy, qPillCheckbox);
+
+  uiCard.append(uiCardHead, animRow, qPillRow);
+
+  // Dialog footer buttons
+  const dlgFooter = document.createElement('div');
+  dlgFooter.className = 'tempo-dlg-footer';
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.className = 'tempo-dlg-action';
+  reloadBtn.textContent = 'Obnovit přehrávač';
+  reloadBtn.addEventListener('click', () => location.reload());
+
+  const backYtmDlgBtn = document.createElement('button');
+  backYtmDlgBtn.type = 'button';
+  backYtmDlgBtn.className = 'tempo-dlg-action tempo-dlg-action--primary';
+  backYtmDlgBtn.textContent = 'Přejít do YouTube Music';
+  backYtmDlgBtn.addEventListener('click', () => {
+    settingsDialog.close();
+    returnToYouTubeMusic();
+  });
+  dlgFooter.append(reloadBtn, backYtmDlgBtn);
+
+  settingsDialog.append(dlgHeader, adCard, uiCard, dlgFooter);
+
+  function updateAdBlockDialogStatus() {
+    const active = prefs.adBlockEnabled;
+    adStatusPill.textContent = active ? 'Aktivní' : 'Vypnuto';
+    adStatusPill.dataset.active = active ? 'true' : 'false';
+
+    if (!active) {
+      adStatusNote.textContent = 'Vypnuto · Spotify běží bez zásahu do reklam';
+      return;
+    }
+
+    const parts = [];
+    if (adBlockRuntime.disabledSlotIds.size > 0) {
+      parts.push(`Vypnuté sloty: ${adBlockRuntime.disabledSlotIds.size}`);
+    }
+    if (adBlockRuntime.productStatePatched) {
+      parts.push('ProductState');
+    }
+    parts.push(`Zablokováno požadavků: ${adBlockRuntime.blockedRequests}`);
+    if (adBlockRuntime.handledAudioAds > 0) {
+      parts.push(`Audio pojistka: ${adBlockRuntime.handledAudioAds}`);
+    }
+    adStatusNote.textContent = parts.join(' · ');
+  }
+
+  function syncSettingsDialog() {
+    adBlockCheckbox.checked = prefs.adBlockEnabled;
+    hideUpgradeCheckbox.checked = prefs.hideUpgradeEnabled;
+    audioGuardCheckbox.checked = prefs.audioAdGuardEnabled;
+    hideUpgradeCheckbox.disabled = !prefs.adBlockEnabled;
+    audioGuardCheckbox.disabled = !prefs.adBlockEnabled;
+    hideUpgradeRow.toggleAttribute('data-disabled', !prefs.adBlockEnabled);
+    audioGuardRow.toggleAttribute('data-disabled', !prefs.adBlockEnabled);
+    animCheckbox.checked = prefs.animEnabled;
+    qPillCheckbox.checked = prefs.qualityPillEnabled;
+    updateAdBlockDialogStatus();
+  }
+
+  settingsButton.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (settingsDialog.open) return;
+    const bar = document.querySelector('[data-testid="now-playing-bar"]');
+    if (bar) discoverSpotifyApis(bar);
+    if (!settingsDialog.isConnected && document.body) {
+      document.body.append(settingsDialog);
+    }
+    syncSettingsDialog();
+    settingsDialog.showModal();
+  });
+
+  settingsDialog.addEventListener('click', (event) => {
+    if (event.target === settingsDialog) settingsDialog.close();
+  });
+  settingsDialog.addEventListener('close', () => {
+    settingsButton.focus({ preventScroll: true });
+  });
+
+  function ensureHeaderButtonsMounted() {
+    if (!document.body) return;
+    if (settingsDialog.parentElement !== document.body) {
+      document.body.append(settingsDialog);
+    }
+    const homeBtn = document.querySelector('[data-testid="home-button"]');
+    if (homeBtn && homeBtn.parentElement) {
+      ytmButton.removeAttribute('data-floating');
+      settingsButton.removeAttribute('data-floating');
+      if (ytmButton.nextElementSibling !== settingsButton || settingsButton.nextElementSibling !== homeBtn) {
+        homeBtn.before(ytmButton, settingsButton);
+      }
+      return;
+    }
+    if (!ytmButton.isConnected || !settingsButton.isConnected) {
+      ytmButton.setAttribute('data-floating', '');
+      settingsButton.setAttribute('data-floating', '');
+      document.body.append(ytmButton, settingsButton);
+    }
+  }
+
+  /* =========================================================================
+     Audio Quality Pill + Dark Obsidian Ambient Popover UI
+     ========================================================================= */
+  const qualityBtn = document.createElement('button');
+  qualityBtn.type = 'button';
+  qualityBtn.className = 'tempo-sp-quality-btn';
+  qualityBtn.setAttribute('aria-haspopup', 'dialog');
+  qualityBtn.setAttribute('aria-expanded', 'false');
+  qualityBtn.setAttribute('aria-label', 'Kvalita zvuku Spotify');
+  qualityBtn.innerHTML =
+    '<svg class="tempo-sp-quality-svg" width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">' +
+    '<rect x="1.5" y="8" width="2.4" height="4.5" rx="1.1" fill="currentColor"/>' +
+    '<rect x="5.8" y="4.7" width="2.4" height="7.8" rx="1.1" fill="currentColor"/>' +
+    '<rect x="10.1" y="1.5" width="2.4" height="11" rx="1.1" fill="currentColor"/>' +
+    '</svg>' +
+    '<span class="tempo-sp-quality-tier">HD</span>' +
+    '<span class="tempo-sp-quality-rate" hidden></span>';
+
+  const qualityBtnTier = qualityBtn.querySelector('.tempo-sp-quality-tier');
+  const qualityBtnRate = qualityBtn.querySelector('.tempo-sp-quality-rate');
+
+  const qualityPopover = document.createElement('div');
+  qualityPopover.className = 'tempo-sp-quality-popover';
+  qualityPopover.setAttribute('role', 'dialog');
+  qualityPopover.setAttribute('aria-label', 'Kvalita zvuku Spotify');
+  qualityPopover.hidden = true;
+
+  const qHeader = document.createElement('div');
+  qHeader.className = 'tempo-sp-quality-header';
+  const qHeading = document.createElement('span');
+  qHeading.className = 'tempo-sp-quality-heading';
+  qHeading.textContent = 'Kvalita zvuku';
+  const qLiveBadge = document.createElement('span');
+  qLiveBadge.className = 'tempo-sp-quality-live-badge';
+  qLiveBadge.textContent = 'Auto';
+  qHeader.append(qHeading, qLiveBadge);
+
+  const qList = document.createElement('div');
+  qList.className = 'tempo-sp-quality-list';
+
+  const optionRows = new Map();
+  for (const opt of QUALITY_OPTIONS) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'tempo-sp-quality-option';
+    row.dataset.tier = opt.id;
+    row.dataset.value = String(opt.value);
+    if (opt.minMsq > 0) row.hidden = true;
+
+    const textWrap = document.createElement('span');
+    textWrap.className = 'tempo-sp-quality-option-text';
+    const labelEl = document.createElement('span');
+    labelEl.className = 'tempo-sp-quality-option-label';
+    labelEl.textContent = opt.label;
+    const descEl = document.createElement('span');
+    descEl.className = 'tempo-sp-quality-option-desc';
+    descEl.textContent = opt.desc;
+    textWrap.append(labelEl, descEl);
+
+    const radio = document.createElement('span');
+    radio.className = 'tempo-sp-quality-radio';
+    radio.setAttribute('aria-hidden', 'true');
+
+    row.append(textWrap, radio);
+    row.addEventListener('click', (event) => {
+      event.stopPropagation();
+      selectNativeQuality(opt.value);
+    });
+    optionRows.set(opt.value, row);
+    qList.append(row);
+  }
+
+  const qAutoRow = document.createElement('label');
+  qAutoRow.className = 'tempo-sp-quality-toggle-row';
+  const qAutoText = document.createElement('span');
+  qAutoText.className = 'tempo-sp-quality-toggle-text';
+  qAutoText.textContent = 'Automaticky upravovat kvalitu';
+  const qAutoInput = document.createElement('input');
+  qAutoInput.type = 'checkbox';
+  qAutoInput.className = 'tempo-sp-quality-switch';
+  qAutoInput.addEventListener('change', async (event) => {
+    event.stopPropagation();
+    const next = qAutoInput.checked;
+    state.autoAdjustQuality = next;
+    try {
+      if (state.qualityApi && state.qualityApi.autoAdjustQuality && typeof state.qualityApi.autoAdjustQuality.setValue === 'function') {
+        await state.qualityApi.autoAdjustQuality.setValue(next);
+      }
+    } catch {}
+    scheduleQualitySync();
+  });
+  qAutoRow.append(qAutoText, qAutoInput);
+
+  const qFooter = document.createElement('div');
+  qFooter.className = 'tempo-sp-quality-footer';
+  const qTelemetry = document.createElement('span');
+  qTelemetry.className = 'tempo-sp-quality-telemetry';
+  const qNote = document.createElement('span');
+  qNote.className = 'tempo-sp-quality-note';
+  qFooter.append(qTelemetry, qNote);
+
+  qualityPopover.append(qHeader, qList, qAutoRow, qFooter);
+
+  async function selectNativeQuality(nextValue) {
+    if (!state.qualityApi || !state.qualityApi.streamingQuality || state.busy) return;
+    state.busy = true;
+    const prev = state.streamingQuality;
+    state.streamingQuality = nextValue;
+    syncQualityUi();
+    try {
+      await state.qualityApi.streamingQuality.setValue(nextValue);
+    } catch {
+      state.streamingQuality = prev;
+    } finally {
+      state.busy = false;
+      scheduleQualitySync();
+    }
+  }
+
+  function positionQualityPopover() {
+    if (!qualityOpen || !qualityBtn.isConnected) return;
+    const rect = qualityBtn.getBoundingClientRect();
+    const bar = qualityBtn.closest('[data-testid="now-playing-bar"]');
+    const barRect = bar ? bar.getBoundingClientRect() : null;
+    const popWidth = qualityPopover.offsetWidth || 298;
+    const margin = 12;
+    const desiredLeft = rect.left + rect.width / 2 - popWidth / 2;
+    const clampedLeft = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, desiredLeft));
+    const anchorTop = barRect ? Math.min(rect.top, barRect.top) : rect.top;
+    const bottomOffset = Math.max(82, window.innerHeight - anchorTop + 10);
+    qualityPopover.style.left = `${Math.round(clampedLeft)}px`;
+    qualityPopover.style.bottom = `${Math.round(bottomOffset)}px`;
+  }
+
+  function setQualityOpen(next) {
+    if (next === qualityOpen) return;
+    qualityOpen = next;
+    qualityBtn.setAttribute('aria-expanded', String(next));
+    qualityBtn.toggleAttribute('data-open', next);
+    qualityPopover.hidden = !next;
+    if (next) {
+      const bar = document.querySelector('[data-testid="now-playing-bar"]');
+      if (bar) discoverSpotifyApis(bar);
+      if (typeof state.refreshFromApi === 'function') state.refreshFromApi();
+      syncQualityUi();
+      positionQualityPopover();
+      qualityPopover.setAttribute('data-open', 'true');
+    } else {
+      qualityPopover.removeAttribute('data-open');
+    }
+  }
+
+  let lastTierText = '';
+  let lastRateText = '';
+  let lastRateHidden = null;
+  let lastVisualTier = '';
+  let lastTitle = '';
+
+  function syncQualityUi() {
+    syncFrame = 0;
+
+    const selectedOpt = QUALITY_BY_VALUE.get(state.streamingQuality) || QUALITY_OPTIONS[QUALITY_OPTIONS.length - 1];
+    const pq = state.playbackQuality;
+    const liveMapped = pq ? mapPlaybackBitrateLevel(pq.bitrateLevel) : null;
+    const trackMaxMapped = pq ? mapPlaybackBitrateLevel(pq.highestAvailableQuality) : null;
+
+    const displayBadge = liveMapped ? liveMapped.shortBadge : selectedOpt.shortBadge;
+    const displayRate = liveMapped ? liveMapped.shortRate : selectedOpt.shortRate;
+    const visualTier = liveMapped ? liveMapped.visualTier : selectedOpt.visualTier;
+
+    if (lastVisualTier !== visualTier) {
+      lastVisualTier = visualTier;
+      qualityBtn.dataset.tier = visualTier;
+    }
+    if (lastTierText !== displayBadge) {
+      lastTierText = displayBadge;
+      qualityBtnTier.textContent = displayBadge;
+    }
+    if (lastRateText !== displayRate) {
+      lastRateText = displayRate;
+      qualityBtnRate.textContent = displayRate;
+    }
+    const rateHidden = !displayRate;
+    if (lastRateHidden !== rateHidden) {
+      lastRateHidden = rateHidden;
+      qualityBtnRate.hidden = rateHidden;
+    }
+
+    const nextTitle = liveMapped
+      ? `Kvalita zvuku: ${liveMapped.label} · Nastaveno: ${selectedOpt.label}`
+      : `Kvalita zvuku Spotify: ${selectedOpt.label}`;
+    if (lastTitle !== nextTitle) {
+      lastTitle = nextTitle;
+      qualityBtn.title = nextTitle;
+    }
+
+    if (!qualityOpen) return;
+
+    const badgeText = liveMapped
+      ? (liveMapped.shortRate ? `${liveMapped.shortBadge} ${liveMapped.shortRate}` : liveMapped.shortBadge)
+      : selectedOpt.badgeText;
+    if (qLiveBadge.textContent !== badgeText) qLiveBadge.textContent = badgeText;
+
+    for (const opt of QUALITY_OPTIONS) {
+      const row = optionRows.get(opt.value);
+      if (!row) continue;
+      const supportedByAccount = state.maxSupportedQuality >= opt.minMsq;
+      const supportedByFormats = state.supportedFormatValues.size === 0 || state.supportedFormatValues.has(opt.value);
+      const isSelected = opt.value === state.streamingQuality;
+      row.hidden = !isSelected && !(supportedByAccount && supportedByFormats);
+      const pressed = String(isSelected);
+      if (row.getAttribute('aria-pressed') !== pressed) {
+        row.setAttribute('aria-pressed', pressed);
+      }
+    }
+
+    if (qAutoInput.checked !== state.autoAdjustQuality) {
+      qAutoInput.checked = state.autoAdjustQuality;
+    }
+    qAutoRow.hidden = !(state.qualityApi && state.qualityApi.autoAdjustQuality);
+
+    let telemetryText;
+    if (liveMapped) {
+      telemetryText = `Aktivní tok: ${liveMapped.label}`;
+      if (trackMaxMapped) {
+        telemetryText += ` · Skladba až ${trackMaxMapped.shortRate || trackMaxMapped.shortBadge}`;
+      }
+    } else if (state.apiReady) {
+      telemetryText = `Zvolená kvalita: ${selectedOpt.label} (${selectedOpt.desc})`;
+    } else {
+      telemetryText = 'Připojuji se k nastavení Spotify…';
+    }
+    if (qTelemetry.textContent !== telemetryText) qTelemetry.textContent = telemetryText;
+
+    const noteText =
+      state.maxSupportedQuality >= 2
+        ? 'Nativní Spotify · podporuje až Lossless FLAC (24-bit / 44,1 kHz)'
+        : state.maxSupportedQuality >= 1
+          ? 'Nativní Spotify Premium · podporuje až 320 kbps Ogg (synchronizováno s Nastavením)'
+          : 'Nativní Spotify Free · až 160 kbps Ogg (320 kbps vyžaduje Premium)';
+    if (qNote.textContent !== noteText) qNote.textContent = noteText;
+
+    positionQualityPopover();
+  }
+
+  function scheduleQualitySync() {
+    if (syncFrame || document.hidden) return;
+    syncFrame = requestAnimationFrame(syncQualityUi);
+  }
+
+  function ensureQualityMounted(bar) {
+    if (!document.body) return;
+    if (qualityPopover.parentElement !== document.body) {
+      document.body.append(qualityPopover);
+    }
+    if (!bar) {
+      if (qualityBtn.isConnected) qualityBtn.remove();
+      if (qualityOpen) setQualityOpen(false);
+      return;
+    }
+    if (qualityBtn.isConnected && bar.contains(qualityBtn)) return;
+
+    const volBar = bar.querySelector('[data-testid="volume-bar"]');
+    const queueBtn = bar.querySelector('[data-testid="control-button-queue"]');
+    const rightContainer =
+      (volBar && volBar.parentElement) ||
+      (queueBtn && queueBtn.parentElement) ||
+      bar.lastElementChild;
+    if (!rightContainer) return;
+    rightContainer.prepend(qualityBtn);
+  }
+
+  qualityBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setQualityOpen(!qualityOpen);
+  });
+  qualityPopover.addEventListener('click', (event) => {
+    event.stopPropagation();
+  });
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (!qualityOpen) return;
+      const t = event.target;
+      if (t instanceof Node && (qualityPopover.contains(t) || qualityBtn.contains(t))) return;
+      setQualityOpen(false);
+    },
+    true,
+  );
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (qualityOpen && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setQualityOpen(false);
+        qualityBtn.focus();
+      }
+    },
+    true,
+  );
+  window.addEventListener(
+    'resize',
+    () => {
+      if (qualityOpen) positionQualityPopover();
+    },
+    { passive: true },
+  );
+
+  /* =========================================================================
+     Styles: Top-Bar Buttons, Settings Modal, Quality Pill & Animated Player Bar
+     ========================================================================= */
+  const cssText = `
+    /* Tempo top-bar switcher & settings buttons inside Spotify header */
+    :is(#tempo-youtube-music, #tempo-spotify-settings) {
+      display: inline-grid;
+      place-items: center;
+      flex: 0 0 44px;
+      box-sizing: border-box;
+      width: 44px;
+      height: 44px;
+      margin-inline: 4px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: #1f1f1f;
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+      transition:
+        background-color 170ms ease,
+        transform 230ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        box-shadow 180ms ease;
+    }
+    :is(#tempo-youtube-music, #tempo-spotify-settings):hover {
+      background: #2f2f2f;
+      transform: scale(1.07);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.44);
+    }
+    :is(#tempo-youtube-music, #tempo-spotify-settings):active {
+      transform: scale(0.93);
+      transition-duration: 85ms;
+    }
+    :is(#tempo-youtube-music, #tempo-spotify-settings):focus-visible,
+    #tempo-spotify-dialog :focus-visible {
+      outline: 2px solid #1ed760;
+      outline-offset: 2px;
+    }
+    #tempo-youtube-music img {
+      width: 24px;
+      height: 24px;
+      display: block;
+      transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    #tempo-youtube-music:hover img { transform: scale(1.06); }
+    #tempo-spotify-settings svg {
+      width: 22px;
+      height: 22px;
+      fill: none;
+      stroke: #ececef;
+      stroke-width: 1.75;
+      stroke-linejoin: round;
+      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #tempo-spotify-settings:hover svg { transform: rotate(45deg); }
+    :is(#tempo-youtube-music, #tempo-spotify-settings)[data-floating] {
+      position: fixed;
+      inset: 10px auto auto 72px;
+      z-index: 10000;
+    }
+    #tempo-spotify-settings[data-floating] { inset-inline-start: 124px; }
+
+    /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
+    #tempo-spotify-dialog {
+      position: fixed;
+      inset: 0;
+      box-sizing: border-box;
+      width: min(468px, calc(100vw - 32px));
+      max-height: calc(100dvh - 44px);
+      margin: auto;
+      padding: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      border-radius: 16px;
+      background:
+        radial-gradient(ellipse 78% 36% at 18% 0%, rgba(30, 215, 96, 0.14) 0%, transparent 72%),
+        rgba(14, 14, 18, 0.97);
+      color: #f4f4f6;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+      font: 13.5px/1.42 "Segoe UI", system-ui, sans-serif;
+      overflow: auto;
+    }
+    #tempo-spotify-dialog::backdrop {
+      background: rgba(0, 0, 0, 0.68);
+      backdrop-filter: blur(5px);
+    }
+    #tempo-spotify-dialog header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    #tempo-spotify-dialog h2 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+    .tempo-dlg-close {
+      flex: none;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.08);
+      color: #f4f4f6;
+      font: 21px/1 system-ui;
+      cursor: pointer;
+      transition: background-color 140ms ease;
+    }
+    .tempo-dlg-close:hover { background: rgba(255, 255, 255, 0.16); }
+
+    .tempo-dlg-card {
+      padding: 13px 14px;
+      margin-bottom: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .tempo-dlg-card--adblock {
+      border-color: rgba(30, 215, 96, 0.16);
+      background:
+        radial-gradient(ellipse 90% 55% at 0% 0%, rgba(30, 215, 96, 0.07) 0%, transparent 70%),
+        rgba(255, 255, 255, 0.03);
+    }
+    .tempo-dlg-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .tempo-dlg-card-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.54);
+    }
+    .tempo-dlg-pill {
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(255, 255, 255, 0.68);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+    .tempo-dlg-pill[data-active="true"] {
+      background: rgba(30, 215, 96, 0.16);
+      color: #6ef09c;
+      border-color: rgba(30, 215, 96, 0.34);
+    }
+    .tempo-dlg-switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      cursor: pointer;
+      transition: opacity 150ms ease;
+    }
+    .tempo-dlg-switch-row--divider {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .tempo-dlg-switch-row--sub[data-disabled] {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .tempo-dlg-switch:disabled {
+      cursor: not-allowed;
+    }
+    .tempo-dlg-status {
+      margin-top: 11px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.56);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.35;
+    }
+
+    /* Spotify AdBlock CSS Rules (toggled live via html[data-tempo-adblock="on"]) */
+    html[data-tempo-adblock="on"] [data-testid="home-ads-container"],
+    html[data-tempo-adblock="on"] [data-testid="home-ad-card"],
+    html[data-tempo-adblock="on"] [data-testid="home-ad-video-asset"],
+    html[data-tempo-adblock="on"] [data-testid="compact-advertiser-info"],
+    html[data-tempo-adblock="on"] [data-testid="regular-advertiser-info"],
+    html[data-tempo-adblock="on"] [data-testid="leaderboard-ad-element"],
+    html[data-tempo-adblock="on"] #leaderboard-ad-element,
+    html[data-tempo-adblock="on"] iframe[src*="leaderboard"],
+    html[data-tempo-adblock="on"] iframe[src*="admocker"],
+    html[data-tempo-adblock="on"] iframe[src*="doubleclick"],
+    html[data-tempo-adblock="on"] [data-testid="billboard-ad"],
+    html[data-tempo-adblock="on"] [data-testid="hpto-ad"],
+    html[data-tempo-adblock="on"] [data-testid="ad-slot"],
+    html[data-tempo-adblock="on"] [data-testid="scroll-card-ad"],
+    html[data-tempo-adblock="on"] [data-testid="ad-companion-card"],
+    html[data-tempo-adblock="on"] [data-testid="sponsored-playlist-header"],
+    html[data-tempo-adblock="on"] .main-leaderboardComponent-container,
+    html[data-tempo-adblock="on"] .main-billboardComponent-container,
+    html[data-tempo-adblock="on"] .sponsor-container,
+    html[data-tempo-adblock="on"] .Root__ads-container {
+      display: none !important;
+    }
+    html[data-tempo-hide-upgrade="on"] [data-testid="upgrade-button"],
+    html[data-tempo-hide-upgrade="on"] [data-testid="explore-premium-button"],
+    html[data-tempo-hide-upgrade="on"] #global-nav-bar a[href*="/premium"],
+    html[data-tempo-hide-upgrade="on"] a[data-testid="upgrade-button"] {
+      display: none !important;
+    }
+    .tempo-dlg-switch-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .tempo-dlg-switch-copy strong {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #ffffff;
+    }
+    .tempo-dlg-switch-copy small {
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.56);
+    }
+    .tempo-dlg-switch {
+      display: block;
+      position: relative;
+      flex: none;
+      appearance: none;
+      margin: 0;
+      width: 36px;
+      height: 20px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.22);
+      cursor: pointer;
+      transition: background-color 160ms ease;
+    }
+    .tempo-dlg-switch::after {
+      content: '';
+      position: absolute;
+      inset: 2px auto auto 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #f4f4f6;
+      transition: transform 190ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms ease;
+    }
+    .tempo-dlg-switch:checked { background: #1ed760; }
+    .tempo-dlg-switch:checked::after { transform: translateX(16px); background: #0c1f13; }
+
+    .tempo-dlg-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 4px;
+    }
+    .tempo-dlg-action {
+      padding: 8px 14px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: #f4f4f6;
+      font: 600 12.5px/1 "Segoe UI", system-ui, sans-serif;
+      cursor: pointer;
+      transition: background-color 140ms ease, transform 120ms ease;
+    }
+    .tempo-dlg-action:hover { background: rgba(255, 255, 255, 0.13); }
+    .tempo-dlg-action:active { transform: scale(0.97); }
+    .tempo-dlg-action--primary {
+      border-color: rgba(30, 215, 96, 0.35);
+      background: rgba(30, 215, 96, 0.18);
+      color: #ffffff;
+    }
+    .tempo-dlg-action--primary:hover { background: rgba(30, 215, 96, 0.28); }
+
+    /* Modern Crafted Spotify Now-Playing Bar + Dynamic Album-Art Ambient
+       (Restrained dark obsidian surface, photographic dual-tone ambient wash,
+       monochrome-first sliders that adopt album hue on hover/scrub — zero AI neon) */
+    :root {
+      --tempo-sp-accent: hsl(220 14% 76%);
+      --tempo-sp-accent-rgb: 188, 194, 206;
+      --tempo-sp-ambient-1-rgb: 148, 158, 180;
+      --tempo-sp-ambient-2-rgb: 112, 122, 146;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-tempo-npb-shell="true"] {
+      padding: 0 !important;
+      background-color: transparent !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] {
+      position: relative !important;
+      isolation: isolate;
+      border-radius: 14px !important;
+      background-color: #0d0d10 !important;
+      background-image: none !important;
+      padding: 4px 18px 4px 12px !important;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.085),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.045),
+        0 -8px 28px rgba(0, 0, 0, 0.46) !important;
+      transition: box-shadow 360ms ease, background-color 360ms ease;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] > :not(.tempo-sp-ambient) {
+      position: relative;
+      z-index: 1;
+    }
+
+    /* Let ambient shine cleanly through Spotify's next-gen inner bar container if active */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="desktop-next-now-playing-bar"] {
+      background-color: transparent !important;
+      background-image: none !important;
+    }
+
+    .tempo-sp-ambient {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      border-radius: inherit;
+      overflow: hidden;
+      pointer-events: none;
+      contain: strict;
+    }
+
+    html[data-tempo-anim="off"] .tempo-sp-ambient,
+    .tempo-sp-ambient[hidden] {
+      display: none !important;
+    }
+
+    /* Subtle top specular hairline gently tinted by the album cover */
+    .tempo-sp-ambient::after {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        rgba(var(--tempo-sp-ambient-1-rgb), 0.34) 0%,
+        rgba(var(--tempo-sp-ambient-2-rgb), 0.22) 48%,
+        rgba(255, 255, 255, 0.06) 100%
+      );
+      pointer-events: none;
+    }
+
+    .tempo-sp-ambient-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transform: translateZ(0);
+      will-change: opacity;
+      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .tempo-sp-ambient-layer[data-active="true"] {
+      opacity: 1;
+    }
+
+    /* Crisp Typography & Tabular Timestamps */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="context-item-info-title"] a,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="context-item-info-title"] {
+      color: #f5f5f7 !important;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="context-item-info-subtitles"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="context-item-info-subtitles"] a,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="now-playing-widget-v2-byline"] {
+      color: rgba(255, 255, 255, 0.58);
+      transition: color 150ms ease;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="context-item-info-subtitles"] a:hover {
+      color: #ffffff;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="playback-position"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="playback-duration"] {
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      letter-spacing: 0.01em;
+      color: rgba(255, 255, 255, 0.5);
+    }
+
+    /* Refined Tactile Controls with Quiet Circular Hover Wells */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="player-controls"] button,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="volume-bar-toggle-mute-button"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="add-button"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="lyrics-button"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-queue"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-npv"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="fullscreen-mode-button"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="pip-toggle-button"] {
+      position: relative;
+      border-radius: 50% !important;
+      transition:
+        scale 220ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        color 150ms ease,
+        background-color 160ms ease,
+        box-shadow 200ms ease,
+        opacity 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"] {
+      border-radius: 9999px !important;
+      overflow: visible !important;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.34);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"]::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 34px;
+      height: 34px;
+      margin: -17px 0 0 -17px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(var(--tempo-sp-accent-rgb), 0.62);
+      opacity: 0;
+      pointer-events: none;
+      transform: scale(0.84);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"]:not([disabled]):not([aria-disabled="true"]):hover {
+      scale: 1.07 !important;
+      box-shadow:
+        0 4px 16px rgba(0, 0, 0, 0.44),
+        0 0 18px rgba(var(--tempo-sp-accent-rgb), 0.20);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"]:not([disabled]):not([aria-disabled="true"]):active {
+      scale: 0.92 !important;
+      transition-duration: 85ms !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"][data-tempo-sp-anim="play"] {
+      animation: tempo-sp-play-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-playpause"][data-tempo-sp-anim="play"]::after {
+      animation: tempo-sp-play-ripple 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="player-controls"] button:not([data-testid="control-button-playpause"]):not([disabled]):not([aria-disabled="true"]):hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="volume-bar-toggle-mute-button"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="add-button"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="lyrics-button"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-queue"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-npv"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="pip-toggle-button"]:hover,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="fullscreen-mode-button"]:hover {
+      scale: 1.08 !important;
+      background-color: rgba(255, 255, 255, 0.085) !important;
+      color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="player-controls"] button:not([data-testid="control-button-playpause"]):not([disabled]):not([aria-disabled="true"]):active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="volume-bar-toggle-mute-button"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="add-button"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="lyrics-button"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-queue"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-npv"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="pip-toggle-button"]:active,
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="fullscreen-mode-button"]:active {
+      scale: 0.9 !important;
+      transition-duration: 85ms !important;
+    }
+
+    /* Harmonize active toggle buttons (Shuffle, Repeat, Lyrics, Queue, NPV) with dynamic album accent */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-shuffle"][aria-checked="true"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-repeat"][aria-checked="true"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-repeat"][aria-checked="mixed"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="lyrics-button"][data-active="true"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-queue"][data-active="true"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="control-button-npv"][data-active="true"] {
+      --toggle-button-active-color: var(--tempo-sp-accent);
+      --toggle-button-active-hover-color: #ffffff;
+      --toggle-button-indicator-color: var(--tempo-sp-accent);
+      color: var(--tempo-sp-accent) !important;
+    }
+
+    [data-tempo-sp-anim="prev"] svg { animation: tempo-sp-kick-left 280ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+    [data-tempo-sp-anim="next"] svg { animation: tempo-sp-kick-right 280ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+    [data-tempo-sp-anim="shuffle"] svg { animation: tempo-sp-shuffle-hop 340ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+    [data-tempo-sp-anim="repeat"] svg { animation: tempo-sp-repeat-spin 400ms cubic-bezier(0.22, 1, 0.36, 1); }
+    [data-tempo-sp-anim="like"] svg { animation: tempo-sp-like-pop 360ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+    [data-tempo-sp-anim="vol"] svg { animation: tempo-sp-vol-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+
+    /* Monochrome-First Sliders with Tactile Scrub Physics & Spring Choreography
+       (crisp played fill on translucent track; expands smoothly on hover/drag with
+        velocity-reactive liquid thumb, subtle active sheen, hover caret, and landing ripple) */
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] {
+      position: relative;
+      height: 18px !important;
+      display: flex !important;
+      align-items: center !important;
+      overflow: visible !important;
+    }
+
+    /* Hide Spotify's native duplicate timestamp pill so only Tempo's animated pill renders */
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-label"] {
+      display: none !important;
+      opacity: 0 !important;
+      visibility: hidden !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar"] {
+      --bg-color: rgba(255, 255, 255, 0.15) !important;
+      --mg-color: rgba(255, 255, 255, 0.28) !important;
+      --fg-color: rgba(255, 255, 255, 0.92) !important;
+      --is-active-fg-color: var(--tempo-sp-accent) !important;
+      --progress-bar-height: 4px !important;
+      position: relative !important;
+      overflow: visible !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:hover [data-testid="progress-bar"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"]:hover [data-testid="progress-bar"] {
+      --bg-color: rgba(255, 255, 255, 0.21) !important;
+      --mg-color: rgba(var(--tempo-sp-accent-rgb), 0.32) !important;
+      --is-active-fg-color: var(--tempo-sp-accent) !important;
+      --progress-bar-height: 6px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-scrubbing="true"] [data-testid="progress-bar"],
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] [data-testid="progress-bar"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-scrubbing="true"] [data-testid="progress-bar"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar"] {
+      --bg-color: rgba(255, 255, 255, 0.25) !important;
+      --mg-color: rgba(var(--tempo-sp-accent-rgb), 0.38) !important;
+      --fg-color: var(--tempo-sp-accent) !important;
+      --is-active-fg-color: var(--tempo-sp-accent) !important;
+      --progress-bar-height: 8px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-background"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-background"] {
+      overflow: visible !important;
+      transition:
+        height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 180ms ease,
+        box-shadow 220ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]),
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div,
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]),
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div {
+      height: 100% !important;
+      border-radius: 9999px !important;
+    }
+
+    /* Smooth liquid glide on click-to-seek (overrides Spotify's instant snap while clicking,
+       then yields immediately to 1:1 tracking if the user starts dragging) */
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div {
+      transition:
+        transform 270ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div {
+      transition:
+        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:hover [data-testid="progress-bar-background"] {
+      box-shadow: 0 0 12px rgba(var(--tempo-sp-accent-rgb), 0.16);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-scrubbing="true"] [data-testid="progress-bar-background"],
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-background"] {
+      box-shadow:
+        0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.22),
+        0 0 18px rgba(var(--tempo-sp-accent-rgb), 0.34);
+    }
+
+    /* Spring-blooming, velocity-reactive thumb (always flex so opacity/scale animate cleanly) */
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-handle"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-handle"] {
+      display: flex !important;
+      width: 13px !important;
+      height: 13px !important;
+      margin-left: -6.5px !important;
+      background-color: #ffffff !important;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-50%) scale(0.32);
+      box-shadow:
+        0 0 0 2px rgba(var(--tempo-sp-accent-rgb), 0.32),
+        0 2px 8px rgba(0, 0, 0, 0.56) !important;
+      transition:
+        left var(--progress-bar-duration, 200ms) linear,
+        opacity 160ms ease,
+        transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        box-shadow 200ms ease !important;
+      will-change: transform, opacity;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:hover [data-testid="progress-bar-handle"],
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:focus-within [data-testid="progress-bar-handle"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"]:hover [data-testid="progress-bar-handle"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"]:focus-within [data-testid="progress-bar-handle"] {
+      opacity: 1 !important;
+      transform: translateY(-50%) scale(1.06);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-scrubbing="true"] [data-testid="progress-bar-handle"] {
+      opacity: 1 !important;
+      transform: translateY(-50%) scale(var(--tempo-knob-sx, 1.24), var(--tempo-knob-sy, 1.24)) skewX(var(--tempo-knob-skew, 0deg)) !important;
+      box-shadow:
+        0 0 0 4px rgba(var(--tempo-sp-accent-rgb), 0.42),
+        0 0 18px rgba(var(--tempo-sp-accent-rgb), 0.48),
+        0 3px 12px rgba(0, 0, 0, 0.66) !important;
+      transition:
+        opacity 120ms ease,
+        box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-handle"] {
+      opacity: 1 !important;
+      transform: translateY(-50%) scale(var(--tempo-knob-sx, 1.26), var(--tempo-knob-sy, 1.12)) skewX(var(--tempo-knob-skew, 0deg)) !important;
+      box-shadow:
+        0 0 0 4px rgba(var(--tempo-sp-accent-rgb), 0.44),
+        0 0 18px rgba(var(--tempo-sp-accent-rgb), 0.50),
+        0 3px 12px rgba(0, 0, 0, 0.66) !important;
+      transition:
+        left 270ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 140ms ease,
+        transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-scrubbing="true"] [data-testid="progress-bar-handle"],
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-handle"] {
+      opacity: 1 !important;
+      transform: translateY(-50%) scale(1.22) !important;
+      box-shadow:
+        0 0 0 3.5px rgba(var(--tempo-sp-accent-rgb), 0.42),
+        0 2px 10px rgba(0, 0, 0, 0.64) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-handle"] {
+      transition:
+        left 210ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 140ms ease,
+        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-settle="true"] [data-testid="progress-bar-handle"] {
+      animation: tempo-sp-knob-settle 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Tactile overlays mounted inside playback progress bar (zero extra layout cost) */
+    .tempo-sp-scrub-fx {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: visible;
+      z-index: 4;
+    }
+
+    .tempo-sp-scrub-sheen-clip {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      width: var(--progress-bar-transform, 0%);
+      height: var(--progress-bar-height, 4px);
+      transform: translateY(-50%);
+      border-radius: 9999px;
+      overflow: hidden;
+      opacity: 0;
+      transition:
+        opacity 180ms ease,
+        height 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] .tempo-sp-scrub-sheen-clip {
+      opacity: 1;
+      transition:
+        width 270ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 160ms ease,
+        height 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .tempo-sp-scrub-sheen {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.16) 35%,
+        rgba(255, 255, 255, 0.52) 52%,
+        rgba(255, 255, 255, 0.14) 68%,
+        transparent 100%
+      );
+      background-size: 220% 100%;
+      mix-blend-mode: overlay;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-scrubbing="true"] .tempo-sp-scrub-sheen-clip {
+      opacity: 1;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-scrubbing="true"] .tempo-sp-scrub-sheen,
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-glide="true"] .tempo-sp-scrub-sheen {
+      animation: tempo-sp-scrub-shimmer 1.15s linear infinite;
+    }
+
+    .tempo-sp-hover-caret {
+      position: absolute;
+      top: 50%;
+      left: var(--tempo-hover-pct, 0%);
+      width: 2px;
+      height: 11px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.78);
+      box-shadow: 0 0 8px rgba(var(--tempo-sp-accent-rgb), 0.55);
+      transform: translate(-50%, -50%) scaleY(0.5);
+      opacity: 0;
+      transition:
+        opacity 140ms ease,
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: left, opacity, transform;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-hovering="true"]:not([data-tempo-scrubbing="true"]):not([data-tempo-seek-glide="true"]) .tempo-sp-hover-caret {
+      opacity: 1;
+      transform: translate(-50%, -50%) scaleY(1);
+    }
+
+    .tempo-sp-seek-pulse {
+      position: absolute;
+      top: 50%;
+      left: var(--tempo-pulse-pct, 0%);
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.75px solid rgba(var(--tempo-sp-accent-rgb), 0.85);
+      background: rgba(var(--tempo-sp-accent-rgb), 0.22);
+      transform: translate(-50%, -50%) scale(0.55);
+      opacity: 0;
+      pointer-events: none;
+      will-change: transform, opacity;
+    }
+
+    .tempo-sp-seek-pulse[data-active="true"] {
+      animation: tempo-sp-seek-ring 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+
+    /* Subtle elapsed-time emphasis while scrubbing so numbers feel linked to the bar */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-testid="playback-position"] {
+      transition: color 160ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      transform-origin: right center;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"][data-tempo-scrubbing-bar="true"] [data-testid="playback-position"] {
+      color: #ffffff !important;
+      transform: scale(1.06);
+    }
+
+    @keyframes tempo-sp-scrub-shimmer {
+      0% { background-position: 180% 0; }
+      100% { background-position: -80% 0; }
+    }
+
+    @keyframes tempo-sp-knob-settle {
+      0% { transform: translateY(-50%) scale(1.26); }
+      45% { transform: translateY(-50%) scale(0.92); }
+      78% { transform: translateY(-50%) scale(1.1); }
+      100% { transform: translateY(-50%) scale(1.06); }
+    }
+
+    @keyframes tempo-sp-seek-ring {
+      0% { opacity: 0.9; transform: translate(-50%, -50%) scale(0.65); }
+      100% { opacity: 0; transform: translate(-50%, -50%) scale(2.55); }
+    }
+
+    /* Elevated Album Artwork with Hairline Rim */
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] :is([data-testid="now-playing-widget"], [data-testid="now-playing-widget-v2"]) img {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease !important;
+      border-radius: 7px !important;
+      box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.085),
+        0 6px 18px rgba(0, 0, 0, 0.48);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] :is([data-testid="now-playing-widget"], [data-testid="now-playing-widget-v2"]) img:hover {
+      transform: scale(1.045);
+      box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.14),
+        0 8px 22px rgba(0, 0, 0, 0.56);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] img {
+      animation: tempo-sp-art-in 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="context-item-info-title"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="context-item-info-subtitles"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="now-playing-widget-v2-byline"] {
+      animation: tempo-sp-text-in 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .tempo-sp-tooltip {
+      position: fixed;
+      z-index: 999999;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(16, 16, 20, 0.94);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(12px);
+      color: #f4f4f6;
+      font: 600 11px/1.2 "Segoe UI", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      pointer-events: none;
+      opacity: 0;
+      transform-origin: center bottom;
+      transform: translate(-50%, 5px) scale(0.92) rotate(var(--tempo-tip-tilt, 0deg));
+      transition:
+        opacity 140ms ease,
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 180ms ease,
+        box-shadow 180ms ease;
+      white-space: nowrap;
+      will-change: transform, left, opacity;
+    }
+
+    .tempo-sp-tooltip[data-visible="true"] {
+      opacity: 1;
+      transform: translate(-50%, 0) scale(1) rotate(var(--tempo-tip-tilt, 0deg));
+    }
+
+    .tempo-sp-tooltip[data-scrubbing="true"] {
+      border-color: rgba(var(--tempo-sp-accent-rgb), 0.42);
+      box-shadow:
+        0 10px 26px rgba(0, 0, 0, 0.66),
+        0 0 16px rgba(var(--tempo-sp-accent-rgb), 0.22);
+      transform: translate(-50%, -4px) scale(1.06) rotate(var(--tempo-tip-tilt, 0deg));
+      transition:
+        opacity 120ms ease,
+        border-color 160ms ease,
+        box-shadow 160ms ease;
+    }
+
+    .tempo-sp-tooltip-delta {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--tempo-sp-accent);
+      opacity: 0.92;
+    }
+    .tempo-sp-tooltip-delta[hidden] { display: none !important; }
+
+    @keyframes tempo-sp-play-pop { 0% { scale: 0.92; } 55% { scale: 1.1; } 100% { scale: 1.04; } }
+    @keyframes tempo-sp-play-ripple { 0% { opacity: 0.72; transform: scale(0.86); } 100% { opacity: 0; transform: scale(1.48); } }
+    @keyframes tempo-sp-kick-left { 0% { transform: translateX(0); } 40% { transform: translateX(-3.5px) scale(0.95); } 100% { transform: translateX(0); } }
+    @keyframes tempo-sp-kick-right { 0% { transform: translateX(0); } 40% { transform: translateX(3.5px) scale(0.95); } 100% { transform: translateX(0); } }
+    @keyframes tempo-sp-shuffle-hop { 0% { transform: scale(0.9) rotate(0deg); } 45% { transform: translateY(-2px) scale(1.12) rotate(-8deg); } 75% { transform: translateY(0.5px) scale(0.98) rotate(4deg); } 100% { transform: scale(1) rotate(0deg); } }
+    @keyframes tempo-sp-repeat-spin { 0% { transform: rotate(0deg) scale(0.94); } 55% { transform: rotate(210deg) scale(1.1); } 100% { transform: rotate(360deg) scale(1); } }
+    @keyframes tempo-sp-like-pop { 0% { transform: scale(0.88); } 45% { transform: scale(1.24); } 75% { transform: scale(0.94); } 100% { transform: scale(1); } }
+    @keyframes tempo-sp-vol-pop { 0% { transform: scale(0.9); } 45% { transform: scale(1.16); } 100% { transform: scale(1); } }
+    @keyframes tempo-sp-art-in { 0% { opacity: 0.55; transform: scale(0.92); } 100% { opacity: 1; transform: scale(1); } }
+    @keyframes tempo-sp-text-in { 0% { opacity: 0; transform: translateY(5px); } 100% { opacity: 1; transform: none; } }
+
+    /* Audio Quality Pill + Dark Obsidian Ambient Popover */
+    .tempo-sp-quality-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      flex: 0 0 auto;
+      height: 26px;
+      padding: 0 9px 0 8px;
+      margin-inline: 2px 6px;
+      border: 0;
+      border-radius: 9999px !important;
+      background: rgba(255, 255, 255, 0.055);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.075);
+      color: rgba(255, 255, 255, 0.84);
+      font: 500 11px/1 "Segoe UI", system-ui, sans-serif;
+      letter-spacing: 0.015em;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      appearance: none;
+      transition:
+        transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+        background-color 150ms ease,
+        box-shadow 150ms ease,
+        color 150ms ease !important;
+    }
+
+    .tempo-sp-quality-btn[hidden] { display: none !important; }
+    .tempo-sp-quality-btn:hover {
+      background: rgba(255, 255, 255, 0.11) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+      color: #ffffff !important;
+      transform: scale(1.025);
+      scale: 1 !important;
+    }
+    .tempo-sp-quality-btn:active {
+      transform: scale(0.96);
+      scale: 1 !important;
+      transition-duration: 85ms !important;
+    }
+    .tempo-sp-quality-btn[data-open] {
+      color: #ffffff !important;
+      background: rgba(var(--tempo-sp-accent-rgb), 0.18) !important;
+      box-shadow: inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.34);
+    }
+    .tempo-sp-quality-btn:focus-visible {
+      outline: 2px solid var(--tempo-sp-accent);
+      outline-offset: 1px;
+    }
+    .tempo-sp-quality-svg {
+      flex: none;
+      color: var(--tempo-sp-accent);
+      transition: color 240ms ease;
+    }
+    .tempo-sp-quality-btn[data-tier="low"] .tempo-sp-quality-svg { color: rgba(255, 255, 255, 0.52); }
+    .tempo-sp-quality-btn[data-tier="low"] .tempo-sp-quality-svg rect:nth-child(2),
+    .tempo-sp-quality-btn[data-tier="low"] .tempo-sp-quality-svg rect:nth-child(3) { opacity: 0.3; }
+    .tempo-sp-quality-btn[data-tier="normal"] .tempo-sp-quality-svg rect:nth-child(3) { opacity: 0.42; }
+    .tempo-sp-quality-btn[data-open] .tempo-sp-quality-svg { color: #ffffff; }
+    .tempo-sp-quality-tier { font-weight: 600; }
+    .tempo-sp-quality-rate {
+      color: rgba(255, 255, 255, 0.56);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+    .tempo-sp-quality-btn[data-open] .tempo-sp-quality-rate { color: rgba(255, 255, 255, 0.9); }
+
+    @media (max-width: 1120px) {
+      .tempo-sp-quality-rate { display: none; }
+      .tempo-sp-quality-btn { padding: 0 8px; }
+    }
+
+    .tempo-sp-quality-popover {
+      position: fixed;
+      z-index: 10000010;
+      width: 298px;
+      padding: 12px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background:
+        radial-gradient(ellipse 80% 42% at 18% 0%, rgba(var(--tempo-sp-ambient-1-rgb), 0.18) 0%, transparent 72%),
+        rgba(14, 14, 18, 0.96);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.68);
+      backdrop-filter: blur(24px) saturate(135%);
+      color: #f5f5f7;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      box-sizing: border-box;
+      user-select: none;
+      transform-origin: bottom center;
+    }
+    .tempo-sp-quality-popover[hidden] { display: none !important; }
+    .tempo-sp-quality-popover[data-open="true"] {
+      animation: tempo-sp-quality-pop 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes tempo-sp-quality-pop {
+      0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.95); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+    .tempo-sp-quality-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 0 2px;
+    }
+    .tempo-sp-quality-heading { font-size: 13px; font-weight: 700; letter-spacing: 0.01em; color: #ffffff; }
+    .tempo-sp-quality-live-badge {
+      padding: 3px 8px;
+      border-radius: 9999px;
+      background: rgba(var(--tempo-sp-accent-rgb), 0.16);
+      box-shadow: inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.32);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .tempo-sp-quality-list { display: flex; flex-direction: column; gap: 4px; }
+    .tempo-sp-quality-option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.03);
+      color: rgba(255, 255, 255, 0.88);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .tempo-sp-quality-option[hidden] { display: none !important; }
+    .tempo-sp-quality-option:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+    .tempo-sp-quality-option[aria-pressed="true"] {
+      background: linear-gradient(90deg, rgba(var(--tempo-sp-accent-rgb), 0.18), rgba(var(--tempo-sp-accent-rgb), 0.05));
+      box-shadow: inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.30);
+      color: #ffffff;
+    }
+    .tempo-sp-quality-option-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .tempo-sp-quality-option-label { font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+    .tempo-sp-quality-option-desc { font-size: 11px; line-height: 1.25; color: rgba(255, 255, 255, 0.56); }
+    .tempo-sp-quality-option[aria-pressed="true"] .tempo-sp-quality-option-desc { color: rgba(255, 255, 255, 0.78); }
+    .tempo-sp-quality-radio {
+      flex: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid rgba(255, 255, 255, 0.28);
+      box-sizing: border-box;
+      transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+    }
+    .tempo-sp-quality-option[aria-pressed="true"] .tempo-sp-quality-radio {
+      border-color: var(--tempo-sp-accent);
+      border-width: 4.5px;
+      background: #0d0d10;
+      box-shadow: 0 0 6px rgba(var(--tempo-sp-accent-rgb), 0.38);
+    }
+    .tempo-sp-quality-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.035);
+      cursor: pointer;
+    }
+    .tempo-sp-quality-toggle-row[hidden] { display: none !important; }
+    .tempo-sp-quality-toggle-text { font-size: 11.5px; color: rgba(255, 255, 255, 0.8); }
+    .tempo-sp-quality-switch {
+      position: relative;
+      flex: none;
+      appearance: none;
+      margin: 0;
+      width: 30px;
+      height: 17px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.2);
+      cursor: pointer;
+      transition: background-color 160ms ease;
+    }
+    .tempo-sp-quality-switch::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #f4f4f6;
+      transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms ease;
+    }
+    .tempo-sp-quality-switch:checked { background: var(--tempo-sp-accent); }
+    .tempo-sp-quality-switch:checked::after { transform: translateX(13px); background: #0c0d10; }
+    .tempo-sp-quality-footer {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .tempo-sp-quality-telemetry {
+      font-size: 11px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.78);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.35;
+    }
+    .tempo-sp-quality-note {
+      font-size: 10.5px;
+      line-height: 1.35;
+      color: rgba(255, 255, 255, 0.46);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      [data-testid="now-playing-bar"] *,
+      .tempo-sp-ambient-layer,
+      .tempo-sp-tooltip,
+      .tempo-sp-scrub-sheen,
+      .tempo-sp-hover-caret,
+      .tempo-sp-seek-pulse,
+      .tempo-sp-quality-btn,
+      .tempo-sp-quality-popover,
+      :is(#tempo-youtube-music, #tempo-spotify-settings) {
+        animation: none !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  `;
+
+  function injectStyles() {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(cssText);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch {
+      const st = document.createElement('style');
+      st.id = 'tempo-native-spotify-css';
+      st.textContent = cssText;
+      (document.head || document.documentElement).appendChild(st);
+    }
+  }
+  injectStyles();
+
+  /* =========================================================================
+     Interactive Micro-Animations, Velocity-Reactive Scrubbing & Wheel Volume
+     ========================================================================= */
+  const progressTip = document.createElement('div');
+  progressTip.className = 'tempo-sp-tooltip';
+  const progressTipTime = document.createElement('span');
+  progressTipTime.className = 'tempo-sp-tooltip-time';
+  const progressTipDelta = document.createElement('span');
+  progressTipDelta.className = 'tempo-sp-tooltip-delta';
+  progressTipDelta.hidden = true;
+  progressTip.append(progressTipTime, progressTipDelta);
+
+  const volumeTip = document.createElement('div');
+  volumeTip.className = 'tempo-sp-tooltip';
+
+  // Reusable GPU-composited progress bar FX overlays (shimmer, hover caret, seek pulse)
+  const scrubFxWrap = document.createElement('div');
+  scrubFxWrap.className = 'tempo-sp-scrub-fx';
+  scrubFxWrap.setAttribute('aria-hidden', 'true');
+  const scrubSheenClip = document.createElement('div');
+  scrubSheenClip.className = 'tempo-sp-scrub-sheen-clip';
+  const scrubSheen = document.createElement('div');
+  scrubSheen.className = 'tempo-sp-scrub-sheen';
+  scrubSheenClip.append(scrubSheen);
+  const hoverCaret = document.createElement('div');
+  hoverCaret.className = 'tempo-sp-hover-caret';
+  const seekPulse = document.createElement('div');
+  seekPulse.className = 'tempo-sp-seek-pulse';
+  scrubFxWrap.append(scrubSheenClip, hoverCaret, seekPulse);
+
+  let seekPulseTimer = 0;
+  let seekSettleTimer = 0;
+  let seekGlideTimer = 0;
+  let clickTipHoldTimer = 0;
+  let volGlideTimer = 0;
+
+  function ensureScrubFxMounted(bar) {
+    if (!bar) return;
+    const track = bar.querySelector('[data-testid="progress-bar"]');
+    if (!track) return;
+    if (scrubFxWrap.parentElement !== track) {
+      track.append(scrubFxWrap);
+    }
+  }
+
+  function triggerSeekPulse(pBar, ratio, includeSettle) {
+    if (!pBar || !prefs.animEnabled || REDUCED_MOTION.matches) return;
+    ensureScrubFxMounted(pBar);
+    const pct = `${(Math.max(0, Math.min(1, ratio)) * 100).toFixed(3)}%`;
+    seekPulse.style.setProperty('--tempo-pulse-pct', pct);
+    seekPulse.removeAttribute('data-active');
+    void seekPulse.offsetWidth;
+    seekPulse.setAttribute('data-active', 'true');
+    window.clearTimeout(seekPulseTimer);
+    seekPulseTimer = window.setTimeout(() => {
+      seekPulse.removeAttribute('data-active');
+    }, 460);
+
+    if (includeSettle !== false) {
+      pBar.dataset.tempoSeekSettle = 'true';
+      window.clearTimeout(seekSettleTimer);
+      seekSettleTimer = window.setTimeout(() => {
+        delete pBar.dataset.tempoSeekSettle;
+      }, 360);
+    }
+  }
+
+  function clearSeekGlide(pBar) {
+    window.clearTimeout(seekGlideTimer);
+    seekGlideTimer = 0;
+    if (!pBar) return;
+    delete pBar.dataset.tempoSeekGlide;
+    const track = pBar.querySelector('[data-testid="progress-bar"]') || pBar;
+    track.style.removeProperty('--tempo-knob-sx');
+    track.style.removeProperty('--tempo-knob-sy');
+    track.style.removeProperty('--tempo-knob-skew');
+  }
+
+  function readCurrentBarRatio(pBar) {
+    const track = pBar ? pBar.querySelector('[data-testid="progress-bar"]') || pBar : null;
+    if (track) {
+      const raw =
+        (track.style && track.style.getPropertyValue('--progress-bar-transform')) ||
+        (() => {
+          try {
+            return getComputedStyle(track).getPropertyValue('--progress-bar-transform');
+          } catch {
+            return '';
+          }
+        })();
+      const parsed = Number.parseFloat(String(raw || '').replace('%', '').trim());
+      if (Number.isFinite(parsed)) {
+        return Math.max(0, Math.min(1, parsed / 100));
+      }
+    }
+    return -1;
+  }
+
+  function ensureTooltips() {
+    if (!document.body) return;
+    if (!progressTip.isConnected) document.body.append(progressTip);
+    if (!volumeTip.isConnected) document.body.append(volumeTip);
+  }
+
+  function parseTimeToSeconds(text) {
+    if (!text) return 0;
+    const parts = text.trim().split(':').map((n) => Number.parseInt(n, 10));
+    if (parts.some((n) => Number.isNaN(n))) return 0;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return 0;
+  }
+
+  function formatSeconds(sec) {
+    const clamped = Math.max(0, Math.floor(sec));
+    const hours = Math.floor(clamped / 3600);
+    const mins = Math.floor((clamped % 3600) / 60);
+    const secs = clamped % 60;
+    const ss = String(secs).padStart(2, '0');
+    if (hours > 0) return `${hours}:${String(mins).padStart(2, '0')}:${ss}`;
+    return `${mins}:${ss}`;
+  }
+
+  function triggerAnim(el, name, durationMs) {
+    if (!el || !prefs.animEnabled || REDUCED_MOTION.matches) return;
+    el.removeAttribute('data-tempo-sp-anim');
+    void el.offsetWidth;
+    el.setAttribute('data-tempo-sp-anim', name);
+    window.setTimeout(() => {
+      if (el.getAttribute('data-tempo-sp-anim') === name) {
+        el.removeAttribute('data-tempo-sp-anim');
+      }
+    }, durationMs);
+  }
+
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (!prefs.animEnabled || REDUCED_MOTION.matches) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const btn = target && target.closest('[data-testid="now-playing-bar"] button');
+      if (!btn || btn.classList.contains('tempo-sp-quality-btn')) return;
+
+      const testId = btn.getAttribute('data-testid') || '';
+      if (testId === 'control-button-playpause') triggerAnim(btn, 'play', 500);
+      else if (testId === 'control-button-skip-back') triggerAnim(btn, 'prev', 320);
+      else if (testId === 'control-button-skip-forward') triggerAnim(btn, 'next', 320);
+      else if (testId === 'control-button-shuffle') triggerAnim(btn, 'shuffle', 380);
+      else if (testId === 'control-button-repeat') triggerAnim(btn, 'repeat', 440);
+      else if (testId === 'add-button') triggerAnim(btn, 'like', 400);
+      else if (testId === 'volume-bar-toggle-mute-button') triggerAnim(btn, 'vol', 300);
+    },
+    true,
+  );
+
+  function positionTip(tip, x, y, text, deltaText) {
+    if (!prefs.animEnabled) return;
+    ensureTooltips();
+    const clampedX = Math.max(36, Math.min(window.innerWidth - 36, x));
+    if (tip === progressTip) {
+      if (progressTipTime.textContent !== text) progressTipTime.textContent = text;
+      if (deltaText) {
+        if (progressTipDelta.textContent !== deltaText) progressTipDelta.textContent = deltaText;
+        progressTipDelta.hidden = false;
+      } else if (!progressTipDelta.hidden) {
+        progressTipDelta.hidden = true;
+      }
+    } else if (tip.textContent !== text) {
+      tip.textContent = text;
+    }
+    tip.style.left = `${clampedX.toFixed(1)}px`;
+    tip.style.top = `${Math.max(8, y - 28)}px`;
+    tip.dataset.visible = 'true';
+  }
+
+  function hideTip(tip) {
+    if (tip.dataset.visible === 'true') tip.dataset.visible = 'false';
+    if (tip === progressTip) {
+      delete tip.dataset.scrubbing;
+      tip.style.setProperty('--tempo-tip-tilt', '0deg');
+      progressTipDelta.hidden = true;
+    }
+  }
+
+  let activeScrubType = null;
+  let activeScrubEl = null;
+  let hoveredProgressBar = null;
+
+  // Lightweight spring-physics state (only ticks while actively scrubbing, stops at rest)
+  const scrubPhys = {
+    rafId: 0,
+    lastTime: 0,
+    downX: 0,
+    didDrag: false,
+    targetX: 0,
+    displayX: 0,
+    targetY: 0,
+    vx: 0,
+    tiltDeg: 0,
+    knobSx: 1.24,
+    knobSy: 1.24,
+    knobSkew: 0,
+    startSec: -1,
+    totalSec: 0,
+    lastRatio: 0,
+    trackRect: null,
+  };
+
+  function readProgressTrackRect(pBar) {
+    const track = pBar.querySelector('[data-testid="progress-bar"]') || pBar;
+    const rect = track.getBoundingClientRect();
+    return rect.width > 0 ? rect : null;
+  }
+
+  function formatScrubDelta(deltaSec) {
+    const rounded = Math.round(deltaSec);
+    if (Math.abs(rounded) < 2) return '';
+    const sign = rounded > 0 ? '+' : '−';
+    return `${sign}${formatSeconds(Math.abs(rounded))}`;
+  }
+
+  function stepScrubPhysics(now) {
+    scrubPhys.rafId = 0;
+    const pBar = activeScrubType === 'progress' ? activeScrubEl : null;
+    if (!pBar || !pBar.isConnected || !prefs.animEnabled) {
+      return;
+    }
+
+    const dt = scrubPhys.lastTime ? Math.min(0.05, Math.max(0.004, (now - scrubPhys.lastTime) / 1000)) : 0.016;
+    scrubPhys.lastTime = now;
+
+    // Smooth spring follow for the floating tooltip pill
+    const prevDisplayX = scrubPhys.displayX;
+    const followAlpha = 1 - Math.exp(-24 * dt);
+    scrubPhys.displayX += (scrubPhys.targetX - scrubPhys.displayX) * followAlpha;
+
+    // Smoothed horizontal velocity in px/sec -> drives liquid pill stretch & tooltip tilt
+    const instVx = (scrubPhys.displayX - prevDisplayX) / dt;
+    const velAlpha = 1 - Math.exp(-16 * dt);
+    scrubPhys.vx += (instVx - scrubPhys.vx) * velAlpha;
+
+    const speedNorm = Math.min(1, Math.abs(scrubPhys.vx) / 950);
+    const dir = scrubPhys.vx >= 0 ? 1 : -1;
+
+    const targetSx = 1.22 + speedNorm * 0.34;
+    const targetSy = 1.22 - speedNorm * 0.22;
+    const targetSkew = -dir * speedNorm * 9.5;
+    const targetTilt = Math.max(-8.5, Math.min(8.5, (scrubPhys.vx / 130)));
+
+    const shapeAlpha = 1 - Math.exp(-18 * dt);
+    scrubPhys.knobSx += (targetSx - scrubPhys.knobSx) * shapeAlpha;
+    scrubPhys.knobSy += (targetSy - scrubPhys.knobSy) * shapeAlpha;
+    scrubPhys.knobSkew += (targetSkew - scrubPhys.knobSkew) * shapeAlpha;
+    scrubPhys.tiltDeg += (targetTilt - scrubPhys.tiltDeg) * shapeAlpha;
+
+    const track = pBar.querySelector('[data-testid="progress-bar"]') || pBar;
+    track.style.setProperty('--tempo-knob-sx', scrubPhys.knobSx.toFixed(3));
+    track.style.setProperty('--tempo-knob-sy', scrubPhys.knobSy.toFixed(3));
+    track.style.setProperty('--tempo-knob-skew', `${scrubPhys.knobSkew.toFixed(2)}deg`);
+
+    progressTip.dataset.scrubbing = 'true';
+    progressTip.style.setProperty('--tempo-tip-tilt', `${scrubPhys.tiltDeg.toFixed(2)}deg`);
+
+    if (scrubPhys.totalSec > 0) {
+      const targetSec = scrubPhys.lastRatio * scrubPhys.totalSec;
+      const deltaStr = scrubPhys.startSec >= 0 ? formatScrubDelta(targetSec - scrubPhys.startSec) : '';
+      positionTip(progressTip, scrubPhys.displayX, scrubPhys.targetY, formatSeconds(targetSec), deltaStr);
+    }
+
+    scrubPhys.rafId = requestAnimationFrame(stepScrubPhysics);
+  }
+
+  function updateProgressTip(bar, clientX, isScrubbingNow) {
+    ensureScrubFxMounted(bar);
+    const rect = (isScrubbingNow && scrubPhys.trackRect) || readProgressTrackRect(bar);
+    if (!rect || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const clampedX = rect.left + ratio * rect.width;
+
+    if (!isScrubbingNow) {
+      bar.style.setProperty('--tempo-hover-pct', `${(ratio * 100).toFixed(3)}%`);
+      bar.dataset.tempoHovering = 'true';
+      hoveredProgressBar = bar;
+    }
+
+    const durEl = document.querySelector('[data-testid="playback-duration"]');
+    const totalSec = parseTimeToSeconds(durEl && durEl.textContent);
+    scrubPhys.totalSec = totalSec;
+    scrubPhys.lastRatio = ratio;
+    scrubPhys.targetX = clampedX;
+    scrubPhys.targetY = rect.top;
+
+    if (totalSec <= 0) {
+      hideTip(progressTip);
+      return;
+    }
+
+    if (isScrubbingNow && !REDUCED_MOTION.matches) {
+      if (!scrubPhys.rafId) {
+        scrubPhys.lastTime = 0;
+        scrubPhys.rafId = requestAnimationFrame(stepScrubPhysics);
+      }
+      return;
+    }
+
+    positionTip(progressTip, clampedX, rect.top, formatSeconds(ratio * totalSec), '');
+  }
+
+  function updateVolumeTip(volBar, clientX) {
+    const track = volBar.querySelector('[data-testid="progress-bar"]') || volBar;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    let ratio;
+    if (typeof clientX === 'number') {
+      ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    } else {
+      const input = volBar.querySelector('input[type="range"]');
+      const v = input ? Number.parseFloat(input.value) : NaN;
+      const max = input ? Number.parseFloat(input.max || '1') : 1;
+      ratio = Number.isFinite(v) && max > 0 ? Math.max(0, Math.min(1, v / max)) : 0.5;
+    }
+    positionTip(volumeTip, rect.left + ratio * rect.width, rect.top, `${Math.round(ratio * 100)} %`);
+  }
+
+  let hoverMoveFrame = 0;
+  let pendingHoverEvent = null;
+
+  function processHoverPointerMove() {
+    hoverMoveFrame = 0;
+    const ev = pendingHoverEvent;
+    pendingHoverEvent = null;
+    if (!ev || !prefs.animEnabled) {
+      hideTip(progressTip);
+      hideTip(volumeTip);
+      if (hoveredProgressBar) {
+        delete hoveredProgressBar.dataset.tempoHovering;
+        hoveredProgressBar = null;
+      }
+      return;
+    }
+    if (activeScrubEl) {
+      if (activeScrubType === 'progress') {
+        if (!scrubPhys.didDrag && Math.abs(ev.clientX - scrubPhys.downX) >= 5) {
+          scrubPhys.didDrag = true;
+          // User transitioned from click into active drag -> drop click-glide lag for 1:1 tracking
+          clearSeekGlide(activeScrubEl);
+          activeScrubEl.dataset.tempoScrubbing = 'true';
+        }
+        if (scrubPhys.didDrag) {
+          updateProgressTip(activeScrubEl, ev.clientX, true);
+        }
+      } else if (activeScrubType === 'volume') {
+        if (!scrubPhys.didDrag && Math.abs(ev.clientX - scrubPhys.downX) >= 5) {
+          scrubPhys.didDrag = true;
+          window.clearTimeout(volGlideTimer);
+          delete activeScrubEl.dataset.tempoSeekGlide;
+          activeScrubEl.dataset.tempoScrubbing = 'true';
+        }
+        updateVolumeTip(activeScrubEl, ev.clientX);
+      }
+      return;
+    }
+    const target = ev.target instanceof Element ? ev.target : null;
+    const pBar = target && target.closest('[data-testid="playback-progressbar"]');
+    if (pBar) {
+      if (!clickTipHoldTimer) {
+        updateProgressTip(pBar, ev.clientX, false);
+      }
+    } else {
+      if (!clickTipHoldTimer) hideTip(progressTip);
+      if (hoveredProgressBar) {
+        delete hoveredProgressBar.dataset.tempoHovering;
+        hoveredProgressBar = null;
+      }
+    }
+
+    const vBar = target && target.closest('[data-testid="volume-bar"]');
+    if (vBar) updateVolumeTip(vBar, ev.clientX);
+    else hideTip(volumeTip);
+  }
+
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      pendingHoverEvent = event;
+      if (!hoverMoveFrame) {
+        hoverMoveFrame = requestAnimationFrame(processHoverPointerMove);
+      }
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (!prefs.animEnabled || event.button !== 0) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const pBar = target && target.closest('[data-testid="playback-progressbar"]');
+      if (pBar) {
+        window.clearTimeout(clickTipHoldTimer);
+        clickTipHoldTimer = 0;
+        clearSeekGlide(pBar);
+
+        activeScrubType = 'progress';
+        activeScrubEl = pBar;
+        scrubPhys.downX = event.clientX;
+        scrubPhys.didDrag = false;
+        delete pBar.dataset.tempoHovering;
+
+        const npb = pBar.closest('[data-testid="now-playing-bar"]');
+        if (npb) npb.dataset.tempoScrubbingBar = 'true';
+
+        const rect = readProgressTrackRect(pBar);
+        scrubPhys.trackRect = rect;
+        const prevRatio = readCurrentBarRatio(pBar);
+        const ratio = rect ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
+        const clampedX = rect ? rect.left + ratio * rect.width : event.clientX;
+
+        const durEl = document.querySelector('[data-testid="playback-duration"]');
+        const posEl = document.querySelector('[data-testid="playback-position"]');
+        const totalSec = parseTimeToSeconds(durEl && durEl.textContent);
+        const startSec = posEl ? parseTimeToSeconds(posEl.textContent) : -1;
+
+        scrubPhys.displayX = clampedX;
+        scrubPhys.targetX = clampedX;
+        scrubPhys.targetY = rect ? rect.top : event.clientY;
+        scrubPhys.vx = 0;
+        scrubPhys.tiltDeg = 0;
+        scrubPhys.knobSx = 1.24;
+        scrubPhys.knobSy = 1.24;
+        scrubPhys.knobSkew = 0;
+        scrubPhys.lastRatio = ratio;
+        scrubPhys.totalSec = totalSec;
+        scrubPhys.startSec = startSec;
+
+        // Capture phase runs BEFORE Spotify updates --progress-bar-transform,
+        // so enabling click-glide here lets Chromium smoothly interpolate the jump!
+        if (!REDUCED_MOTION.matches) {
+          const jumpDelta = prevRatio >= 0 ? ratio - prevRatio : 0;
+          const jumpMag = Math.min(1, Math.abs(jumpDelta) * 2.8);
+          const jumpDir = jumpDelta >= 0 ? 1 : -1;
+          const track = pBar.querySelector('[data-testid="progress-bar"]') || pBar;
+          track.style.setProperty('--tempo-knob-sx', (1.22 + jumpMag * 0.34).toFixed(3));
+          track.style.setProperty('--tempo-knob-sy', (1.18 - jumpMag * 0.16).toFixed(3));
+          track.style.setProperty('--tempo-knob-skew', `${(-jumpDir * jumpMag * 8.5).toFixed(2)}deg`);
+          pBar.dataset.tempoSeekGlide = 'true';
+          triggerSeekPulse(pBar, ratio, false);
+
+          if (totalSec > 0) {
+            const targetSec = ratio * totalSec;
+            const deltaStr = startSec >= 0 ? formatScrubDelta(targetSec - startSec) : '';
+            progressTip.dataset.scrubbing = 'true';
+            progressTip.style.setProperty('--tempo-tip-tilt', `${(jumpDir * jumpMag * 6.5).toFixed(2)}deg`);
+            positionTip(progressTip, clampedX, scrubPhys.targetY, formatSeconds(targetSec), deltaStr);
+          }
+        } else {
+          pBar.dataset.tempoScrubbing = 'true';
+          updateProgressTip(pBar, event.clientX, true);
+        }
+        return;
+      }
+      const vBar = target && target.closest('[data-testid="volume-bar"]');
+      if (vBar) {
+        activeScrubType = 'volume';
+        activeScrubEl = vBar;
+        scrubPhys.downX = event.clientX;
+        scrubPhys.didDrag = false;
+        window.clearTimeout(volGlideTimer);
+        if (!REDUCED_MOTION.matches) {
+          vBar.dataset.tempoSeekGlide = 'true';
+        } else {
+          vBar.dataset.tempoScrubbing = 'true';
+        }
+        updateVolumeTip(vBar, event.clientX);
+      }
+    },
+    true,
+  );
+
+  const endScrub = () => {
+    if (!activeScrubEl) return;
+    const endedEl = activeScrubEl;
+    const endedType = activeScrubType;
+    const wasDrag = scrubPhys.didDrag;
+
+    if (scrubPhys.rafId) {
+      cancelAnimationFrame(scrubPhys.rafId);
+      scrubPhys.rafId = 0;
+    }
+
+    delete endedEl.dataset.tempoScrubbing;
+    if (endedType === 'progress') {
+      const npb = endedEl.closest('[data-testid="now-playing-bar"]');
+      if (wasDrag) {
+        if (npb) delete npb.dataset.tempoScrubbingBar;
+        clearSeekGlide(endedEl);
+        triggerSeekPulse(endedEl, scrubPhys.lastRatio, true);
+        hideTip(progressTip);
+      } else if (!REDUCED_MOTION.matches) {
+        // Click-to-seek: let the smooth 270ms glide finish, bounce-settle on arrival,
+        // and briefly hold the confirmation timestamp pill before relaxing cleanly.
+        progressTip.style.setProperty('--tempo-tip-tilt', '0deg');
+        window.clearTimeout(seekGlideTimer);
+        seekGlideTimer = window.setTimeout(() => {
+          seekGlideTimer = 0;
+          clearSeekGlide(endedEl);
+          if (npb) delete npb.dataset.tempoScrubbingBar;
+          endedEl.dataset.tempoSeekSettle = 'true';
+          window.clearTimeout(seekSettleTimer);
+          seekSettleTimer = window.setTimeout(() => {
+            delete endedEl.dataset.tempoSeekSettle;
+          }, 340);
+        }, 280);
+
+        window.clearTimeout(clickTipHoldTimer);
+        clickTipHoldTimer = window.setTimeout(() => {
+          clickTipHoldTimer = 0;
+          delete progressTip.dataset.scrubbing;
+          progressTipDelta.hidden = true;
+          if (!endedEl.matches || !endedEl.matches(':hover')) {
+            hideTip(progressTip);
+          }
+        }, 520);
+      } else {
+        if (npb) delete npb.dataset.tempoScrubbingBar;
+        clearSeekGlide(endedEl);
+        hideTip(progressTip);
+      }
+      scrubPhys.trackRect = null;
+      scrubPhys.startSec = -1;
+    } else if (endedType === 'volume') {
+      if (wasDrag || REDUCED_MOTION.matches) {
+        delete endedEl.dataset.tempoSeekGlide;
+      } else {
+        window.clearTimeout(volGlideTimer);
+        volGlideTimer = window.setTimeout(() => {
+          volGlideTimer = 0;
+          delete endedEl.dataset.tempoSeekGlide;
+        }, 230);
+      }
+      hideTip(volumeTip);
+    }
+
+    activeScrubEl = null;
+    activeScrubType = null;
+    scrubPhys.didDrag = false;
+  };
+  window.addEventListener('pointerup', endScrub, true);
+  window.addEventListener('pointercancel', endScrub, true);
+  window.addEventListener('blur', endScrub);
+
+  let volTipTimer = 0;
+  document.addEventListener(
+    'wheel',
+    (event) => {
+      if (!prefs.animEnabled) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const volBar = target && target.closest('[data-testid="volume-bar"]');
+      if (!volBar) return;
+      const track = volBar.querySelector('[data-testid="progress-bar"]');
+      if (!track) return;
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return;
+
+      event.preventDefault();
+      const input = volBar.querySelector('input[type="range"]');
+      let current = 0.5;
+      if (input) {
+        const v = Number.parseFloat(input.value);
+        const max = Number.parseFloat(input.max || '1') || 1;
+        if (Number.isFinite(v)) current = Math.max(0, Math.min(1, v / max));
+      }
+      const step = event.deltaY < 0 ? 0.05 : -0.05;
+      const next = Math.max(0, Math.min(1, Math.round((current + step) * 20) / 20));
+      const clickX = rect.left + next * rect.width;
+      const clickY = rect.top + rect.height / 2;
+
+      track.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
+
+      positionTip(volumeTip, clickX, rect.top, `${Math.round(next * 100)} %`);
+      window.clearTimeout(volTipTimer);
+      volTipTimer = window.setTimeout(() => hideTip(volumeTip), 900);
+    },
+    { passive: false, capture: true },
+  );
+
+  let lastTrackSignature = '';
+  let trackEnterTimer = 0;
+
+  function checkTrackTransition(bar) {
+    if (!bar) return;
+    const widget =
+      bar.querySelector('[data-testid="now-playing-widget-v2"]') ||
+      bar.querySelector('[data-testid="now-playing-widget"]');
+    if (!widget) return;
+    const titleEl = widget.querySelector('[data-testid="context-item-info-title"]');
+    const imgEl = widget.querySelector('img');
+    const sig = `${(titleEl && titleEl.textContent) || ''}|${(imgEl && imgEl.src) || ''}`;
+    if (!sig || sig === '|') return;
+    if (sig !== lastTrackSignature) {
+      if (lastTrackSignature && prefs.animEnabled && !REDUCED_MOTION.matches) {
+        widget.removeAttribute('data-tempo-track-enter');
+        void widget.offsetWidth;
+        widget.setAttribute('data-tempo-track-enter', 'true');
+        window.clearTimeout(trackEnterTimer);
+        trackEnterTimer = window.setTimeout(() => {
+          widget.removeAttribute('data-tempo-track-enter');
+        }, 420);
+      }
+      lastTrackSignature = sig;
+      if (prefs.animEnabled) sampleSpotifyArtwork(bar, false);
+    }
+  }
+
+  /* =========================================================================
+     Lightweight Mount Loop & Narrowed DOM Observation
+     ========================================================================= */
+  let mountFrame = 0;
+  let observerCheckFrame = 0;
+  let apiDiscoveryAttempts = 0;
+  let observerMode = 'none'; // 'none' | 'wide' | 'narrow'
+  let observedBarEl = null;
+  let observedNavEl = null;
+  let hiddenGcTimer = 0;
+
+  function trimSpotifyUiMemory() {
+    if (ambientState.canvas) {
+      try {
+        ambientState.canvas.width = 0;
+        ambientState.canvas.height = 0;
+      } catch {}
+      ambientState.canvas = null;
+      ambientState.ctx = null;
+    }
+    if (ambientState.cache.size > 1) {
+      const keepKey = ambientState.lastSrc;
+      const keepVal = keepKey ? ambientState.cache.get(keepKey) : undefined;
+      ambientState.cache.clear();
+      if (keepKey && keepVal) {
+        ambientState.cache.set(keepKey, keepVal);
+      }
+    }
+    if (typeof window.gc === 'function') {
+      try {
+        window.gc();
+      } catch {}
+    }
+  }
+
+  function scheduleDomSync() {
+    if (mountFrame || document.hidden) return;
+    mountFrame = requestAnimationFrame(syncDom);
+  }
+
+  const observer = new MutationObserver(() => {
+    if (document.hidden || observerCheckFrame) return;
+    observerCheckFrame = requestAnimationFrame(() => {
+      observerCheckFrame = 0;
+      if (
+        observerMode === 'narrow' &&
+        ((observedBarEl && !observedBarEl.isConnected) ||
+          (observedNavEl && !observedNavEl.isConnected))
+      ) {
+        updateObserverTargets(null);
+        scheduleDomSync();
+        return;
+      }
+      const bar =
+        observedBarEl && observedBarEl.isConnected
+          ? observedBarEl
+          : document.querySelector('[data-testid="now-playing-bar"]');
+      const home = document.querySelector('[data-testid="home-button"]');
+      const needsCoreAdApis =
+        apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
+      if (
+        !bar ||
+        !ambientWrap.isConnected ||
+        !qualityBtn.isConnected ||
+        !state.qualityApi ||
+        needsCoreAdApis ||
+        (home && settingsButton.nextElementSibling !== home)
+      ) {
+        scheduleDomSync();
+        return;
+      }
+      checkTrackTransition(bar);
+    });
+  });
+
+  function updateObserverTargets(bar) {
+    if (!document.body) return;
+    const home = document.querySelector('[data-testid="home-button"]');
+    const navRoot =
+      document.querySelector('#global-nav-bar') ||
+      (home && home.parentElement) ||
+      null;
+    const needsCoreAdApis =
+      apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
+    const readyForNarrow =
+      Boolean(bar && bar.isConnected) &&
+      Boolean(navRoot && navRoot.isConnected) &&
+      ambientWrap.isConnected &&
+      qualityBtn.isConnected &&
+      Boolean(state.qualityApi) &&
+      !needsCoreAdApis &&
+      (!home || settingsButton.nextElementSibling === home);
+
+    if (readyForNarrow) {
+      if (
+        observerMode === 'narrow' &&
+        observedBarEl === bar &&
+        observedNavEl === navRoot
+      ) {
+        return;
+      }
+      observer.disconnect();
+      observer.observe(document.body, { childList: true, subtree: false });
+      const mainEl = document.querySelector('#main');
+      if (mainEl && mainEl !== document.body) {
+        observer.observe(mainEl, { childList: true, subtree: false });
+      }
+      observer.observe(navRoot, { childList: true, subtree: true });
+      observer.observe(bar, { childList: true, subtree: true });
+      observedBarEl = bar;
+      observedNavEl = navRoot;
+      observerMode = 'narrow';
+      return;
+    }
+
+    if (observerMode !== 'wide') {
+      observer.disconnect();
+      observer.observe(document.body, { childList: true, subtree: true });
+      observedBarEl = null;
+      observedNavEl = null;
+      observerMode = 'wide';
+    }
+  }
+
+  function syncDom() {
+    mountFrame = 0;
+    applyVisualPrefs();
+    ensureHeaderButtonsMounted();
+    if (prefs.adBlockEnabled) silenceDomAdCards();
+    const bar = document.querySelector('[data-testid="now-playing-bar"]');
+    ensureAmbientMounted(bar);
+    ensureQualityMounted(bar);
+    if (bar) {
+      ensureScrubFxMounted(bar.querySelector('[data-testid="playback-progressbar"]'));
+      apiDiscoveryAttempts++;
+      discoverSpotifyApis(bar);
+      checkTrackTransition(bar);
+      if (prefs.animEnabled) sampleSpotifyArtwork(bar, false);
+      scheduleQualitySync();
+    }
+    updateObserverTargets(bar);
+  }
+
+  function start() {
+    if (!document.body) {
+      window.addEventListener('DOMContentLoaded', start, { once: true });
+      return;
+    }
+    syncDom();
+    let retries = 0;
+    const retryTimer = window.setInterval(() => {
+      retries++;
+      syncDom();
+      if (
+        state.qualityApi &&
+        state.playerApi &&
+        state.playbackApi &&
+        state.lifecycleApi &&
+        state.productStateApi &&
+        state.esperantoTransport &&
+        qualityBtn.isConnected &&
+        !ytmButton.hasAttribute('data-floating')
+      ) {
+        window.clearInterval(retryTimer);
+      } else if (retries >= 35) {
+        window.clearInterval(retryTimer);
+      }
+    }, 300);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    window.clearTimeout(hiddenGcTimer);
+    if (document.hidden) {
+      hiddenGcTimer = window.setTimeout(() => {
+        if (document.hidden) trimSpotifyUiMemory();
+      }, 2500);
+    } else {
+      scheduleDomSync();
+    }
+  });
+
+  start();
+})();

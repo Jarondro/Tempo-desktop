@@ -2,7 +2,7 @@ import { createRenderer } from '@/utils';
 import { waitForElement } from '@/utils/wait-for-element';
 
 import { disposeReactiveRoot } from './reactive-root';
-import { setConfig, setCurrentTime } from './renderer';
+import { isVisible, setConfig, setCurrentTime } from './renderer';
 import { fetchLyrics, setLyricsStore } from './store';
 import { selectors, tabStates } from './utils';
 
@@ -56,10 +56,15 @@ export const renderer = createRenderer<
   },
   async videoDataChange() {
     if (!this.updateTimestampInterval) {
-      this.updateTimestampInterval = setInterval(
-        () => setCurrentTime((_ytAPI?.getCurrentTime() ?? 0) * 1000),
-        100,
-      );
+      let lastTimeMs = -1;
+      this.updateTimestampInterval = setInterval(() => {
+        if (document.hidden || !isVisible()) return;
+        const nextTimeMs = (_ytAPI?.getCurrentTime() ?? 0) * 1000;
+        if (nextTimeMs !== lastTimeMs) {
+          lastTimeMs = nextTimeMs;
+          setCurrentTime(nextTimeMs);
+        }
+      }, 150);
     }
 
     // prettier-ignore

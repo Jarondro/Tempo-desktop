@@ -1,11 +1,28 @@
 #song-video canvas.html5-blur-canvas,
 #song-image .html5-blur-image {
-  filter: blur(var(--blur, 100px));
+  /* Pre-blurred on a low-resolution canvas to avoid huge full-viewport GPU blur textures. */
   opacity: var(--opacity, 1);
-  width: var(--width, 100%);
-  height: var(--height, 100%);
-
+  width: calc(var(--width, 100%) * 1.28);
+  height: calc(var(--height, 100%) * 1.28);
+  image-rendering: auto;
   pointer-events: none;
+  animation: tempo-ambient-fade-in 380ms ease-out;
+}
+
+@keyframes tempo-ambient-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: var(--opacity, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #song-video canvas.html5-blur-canvas,
+  #song-image .html5-blur-image {
+    animation: none;
+  }
 }
 
 #song-video canvas.html5-blur-canvas:not(.fullscreen),

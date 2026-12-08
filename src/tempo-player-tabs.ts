@@ -121,6 +121,21 @@ export function mountTempoPlayerTabs() {
     if (tabs) dispose = attach(tabs);
   }
 
+  let connectFrame: number | null = null;
+  const scheduleConnect = () => {
+    if (attached?.isConnected || connectFrame !== null || document.hidden) return;
+    connectFrame = requestAnimationFrame(() => {
+      connectFrame = null;
+      connect();
+    });
+  };
+
   connect();
-  new MutationObserver(connect).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(scheduleConnect).observe(document.body, {
+    childList: true,
+    subtree: true,
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleConnect();
+  });
 }

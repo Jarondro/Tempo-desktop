@@ -1,4 +1,4 @@
-import { createSignal, onMount } from 'solid-js';
+import { createSignal, onCleanup, onMount } from 'solid-js';
 
 const states = [
   '(>_<)',
@@ -12,8 +12,10 @@ export const LoadingKaomoji = () => {
   const [counter, setCounter] = createSignal(0);
 
   onMount(() => {
-    const interval = setInterval(() => setCounter((old) => old + 1), 500);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (!document.hidden) setCounter((old) => old + 1);
+    }, 500);
+    onCleanup(() => clearInterval(interval));
   });
 
   return (

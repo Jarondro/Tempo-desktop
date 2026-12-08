@@ -23,7 +23,6 @@ import electronDebug from 'electron-debug';
 import is from 'electron-is';
 import unhandled from 'electron-unhandled';
 import { deepEqual } from 'fast-equals';
-import { parse } from 'node-html-parser';
 import { allPlugins, mainPlugins } from 'virtual:plugins';
 
 import * as config from '@/config';
@@ -39,9 +38,10 @@ import {
   getAllLoadedMainPlugins,
   loadAllMainPlugins,
 } from '@/loader/main';
-import { refreshMenu, setApplicationMenu } from '@/menu';
+import { refreshMenu } from '@/menu';
 import musicPlayerCss from '@/music-player.css?inline';
 import { defaultAuthProxyConfig } from '@/plugins/auth-proxy-adapter/config';
+import { defaultInAppMenuConfig } from '@/plugins/in-app-menu/constants';
 import { fileExists, injectCSS, injectCSSAsFile } from '@/plugins/utils/main';
 import { restart, setupAppControls } from '@/providers/app-controls';
 import {
@@ -50,16 +50,38 @@ import {
   setupProtocolHandler,
 } from '@/providers/protocol-handler';
 import { setupSongInfo } from '@/providers/song-info';
-import { applyWindowIcon, getAppIconPath, initializeAppIcon } from '@/tempo-app-icon';
+import {
+  applyWindowIcon,
+  getAppIconPath,
+  refreshStartupWindowIcon,
+  registerWindowsShortcut,
+  setActiveAppMode,
+  setWindowsAppUserModelId,
+} from '@/tempo-app-icon';
+import { applyMemorySwitches, setupMemoryManagement } from '@/tempo-memory';
+import { isMiniMode, setupMiniMode } from '@/tempo-mini-mode';
 import { setupTempoSettings } from '@/tempo-settings-main';
 import { initTempoSidebarSlider } from '@/tempo-sidebar-slider';
-import { setupSpotifyMode } from '@/tempo-spotify';
+import {
+  getSpotifyBackdropUrl,
+  setupSpotifyMode,
+  shouldStartInSpotifyMode,
+} from '@/tempo-spotify';
 import tempoThemeCss from '@/tempo-theme.css?inline';
+import { setupAutoUpdater } from '@/tempo-updater';
 import { setUpTray } from '@/tray';
 import { LoggerPrefix } from '@/utils';
 import { isTesting } from '@/utils/testing';
 
 import type { PluginConfig } from '@/types/plugins';
+
+const perfEnabled = process.env.TEMPO_PERF_LOG === '1';
+const perfStart = perfEnabled ? performance.now() : 0;
+const logPerf = (phase: string) => {
+  if (perfEnabled) {
+    console.log(`[TempoPerf] ${phase}: ${Math.round(performance.now() - perfStart)} ms`);
+  }
+};
 
 // Catch errors and log them
 unhandled({
@@ -103,20 +125,17 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'mailto', privileges: { standard: true } },
 ]);
 
-// Ozone platform hint: Required for Wayland support
-app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+const enabledFeatures = ['OverlayScrollbar'];
+if (is.linux()) {
+  // Ozone platform hint: Required for Wayland support
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  enabledFeatures.push('UseOzonePlatform', 'WaylandWindowDecorations');
+}
+app.commandLine.appendSwitch('enable-features', enabledFeatures.join(','));
 
-// SharedArrayBuffer: Required for downloader (@ffmpeg/core-mt)
-// OverlayScrollbar: Required for overlay scrollbars
-// UseOzonePlatform: Required for Wayland support
-// WaylandWindowDecorations: Required for Wayland decorations
-app.commandLine.appendSwitch(
-  'enable-features',
-  'OverlayScrollbar,SharedArrayBuffer,UseOzonePlatform,WaylandWindowDecorations',
-);
-
-// Disable Fluent Scrollbar (for OverlayScrollbar)
+// Disable Fluent Scrollbar (for OverlayScrollbar) and heavy unused Chromium features
 const disabledFeatures = ['FluentScrollbar'];
+applyMemorySwitches(disabledFeatures);
 let disableHardwareAcceleration = config.get(
   'options.disableHardwareAcceleration',
 );
@@ -190,73 +209,78 @@ ipcMain.handle('peard:get-main-plugin-names', async () =>
   Object.keys(await mainPlugins()),
 );
 
-const initHook = async (win: BrowserWindow) => {
-  const allPluginStubs = await allPlugins();
+const initHook = (win: BrowserWindow) => {
+  const pluginStubsPromise = allPlugins();
 
   ipcMain.handle(
     'peard:get-config',
-    (_, id: string) =>
-      deepmerge(
+    async (_, id: string) => {
+      const allPluginStubs = await pluginStubsPromise;
+      return deepmerge(
         allPluginStubs[id]?.config ?? { enabled: false },
         config.get(`plugins.${id}`) ?? {},
-      ) as PluginConfig,
+      ) as PluginConfig;
+    },
   );
-  ipcMain.handle('peard:set-config', (_, name: string, obj: object) => {
+  ipcMain.handle('peard:set-config', async (_, name: string, obj: object) => {
+    const allPluginStubs = await pluginStubsPromise;
     const stub = allPluginStubs[name];
     if (!stub) return;
     config.setPartial(`plugins.${name}`, obj, stub.config);
   });
 
   config.watch((newValue, oldValue) => {
-    const newPluginConfigList = (newValue?.plugins ?? {}) as Record<
-      string,
-      unknown
-    >;
-    const oldPluginConfigList = (oldValue?.plugins ?? {}) as Record<
-      string,
-      unknown
-    >;
+    pluginStubsPromise.then((allPluginStubs) => {
+      const newPluginConfigList = (newValue?.plugins ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const oldPluginConfigList = (oldValue?.plugins ?? {}) as Record<
+        string,
+        unknown
+      >;
 
-    Object.entries(newPluginConfigList).forEach(([id, newPluginConfig]) => {
-      const stub = allPluginStubs[id];
-      if (!stub) return;
-      const isEqual = deepEqual(oldPluginConfigList[id], newPluginConfig);
+      Object.entries(newPluginConfigList).forEach(([id, newPluginConfig]) => {
+        const stub = allPluginStubs[id];
+        if (!stub) return;
+        const isEqual = deepEqual(oldPluginConfigList[id], newPluginConfig);
 
-      if (!isEqual) {
-        const oldConfig = oldPluginConfigList[id] as PluginConfig;
-        const config = deepmerge(
-          stub.config ?? { enabled: false },
-          newPluginConfig ?? {},
-        ) as PluginConfig;
+        if (!isEqual) {
+          const oldConfig = oldPluginConfigList[id] as PluginConfig;
+          const pluginConfig = deepmerge(
+            stub.config ?? { enabled: false },
+            newPluginConfig ?? {},
+          ) as PluginConfig;
 
-        if (config.enabled !== oldConfig?.enabled) {
-          if (config.enabled) {
-            win.webContents.send('plugin:enable', id);
-            ipcMain.emit('plugin:enable', id);
-            forceLoadMainPlugin(id, win);
-          } else {
-            win.webContents.send('plugin:unload', id);
-            ipcMain.emit('plugin:unload', id);
-            forceUnloadMainPlugin(id, win);
+          if (pluginConfig.enabled !== oldConfig?.enabled) {
+            if (pluginConfig.enabled) {
+              win.webContents.send('plugin:enable', id);
+              ipcMain.emit('plugin:enable', id);
+              forceLoadMainPlugin(id, win);
+            } else {
+              win.webContents.send('plugin:unload', id);
+              ipcMain.emit('plugin:unload', id);
+              forceUnloadMainPlugin(id, win);
+            }
+
+            if (stub.restartNeeded) {
+              showNeedToRestartDialog(id);
+            }
           }
 
-          if (stub.restartNeeded) {
-            showNeedToRestartDialog(id);
+          const mainPlugin = getAllLoadedMainPlugins()[id];
+          if (mainPlugin) {
+            if (pluginConfig.enabled && typeof mainPlugin.backend !== 'function') {
+              mainPlugin.backend?.onConfigChange?.call(
+                mainPlugin.backend,
+                pluginConfig,
+              );
+            }
           }
+
+          win.webContents.send('config-changed', id, pluginConfig);
         }
-
-        const mainPlugin = getAllLoadedMainPlugins()[id];
-        if (mainPlugin) {
-          if (config.enabled && typeof mainPlugin.backend !== 'function') {
-            mainPlugin.backend?.onConfigChange?.call(
-              mainPlugin.backend,
-              config,
-            );
-          }
-        }
-
-        win.webContents.send('config-changed', id, config);
-      }
+      });
     });
   });
 };
@@ -306,6 +330,9 @@ const showNeedToRestartDialog = async (id: string) => {
 function initTheme(win: BrowserWindow) {
   injectCSS(win.webContents, musicPlayerCss);
   const injectTempoSlider = () => {
+    if (!win.webContents.getURL().startsWith('https://music.youtube.com')) {
+      return;
+    }
     win.webContents
       .executeJavaScript(`(${initTempoSidebarSlider.toString()})()`)
       .catch(() => {});
@@ -340,11 +367,27 @@ function initTheme(win: BrowserWindow) {
   });
 }
 
-async function createMainWindow() {
+let menuInitPromise: Promise<void> | null = null;
+const ensureMenuReady = (win: BrowserWindow) => {
+  if (!menuInitPromise) {
+    menuInitPromise = refreshMenu(win).catch((err) => {
+      menuInitPromise = null;
+      console.error(err);
+    });
+  }
+  return menuInitPromise;
+};
+
+function createMainWindow(autoLoad = true) {
   const windowSize = config.get('window-size');
   const windowMaximized = config.get('window-maximized');
   const windowPosition: Electron.Point = config.get('window-position');
-  const useInlineMenu = await config.plugins.isEnabled('in-app-menu');
+  const storedInAppMenu = config.get('plugins.in-app-menu') as
+    | { enabled?: boolean }
+    | undefined;
+  const useInlineMenu = Boolean(
+    storedInAppMenu?.enabled ?? defaultInAppMenuConfig.enabled,
+  );
 
   const defaultTitleBarOverlayOptions: Electron.TitleBarOverlay = {
     color: '#00000000',
@@ -369,16 +412,20 @@ async function createMainWindow() {
     delete decorations.titleBarStyle;
   }
 
+  setActiveAppMode(shouldStartInSpotifyMode() ? 'spotify' : 'youtube-music');
+
   const electronWindowSettings: Electron.BrowserWindowConstructorOptions = {
     icon: getAppIconPath(),
     width: windowSize.width,
     height: windowSize.height,
     minWidth: 325,
     minHeight: 425,
-    backgroundColor: '#000',
+    backgroundColor: '#131315',
     show: false,
     webPreferences: {
       contextIsolation: true,
+      backgroundThrottling: true,
+      spellcheck: false,
       preload: path.join(__dirname, '..', 'preload', 'preload.cjs'),
       ...(isTesting()
         ? undefined
@@ -392,14 +439,15 @@ async function createMainWindow() {
   };
 
   const win = new BrowserWindow(electronWindowSettings);
+  logPerf('window-created');
   applyWindowIcon(win);
 
-  await initHook(win);
-  setupTempoSettings(win);
+  initHook(win);
+  setupMemoryManagement(win);
+  setupMiniMode(win, useInlineMenu);
+  setupTempoSettings(win, () => ensureMenuReady(win));
   setupSpotifyMode(win, useInlineMenu);
   initTheme(win);
-
-  await loadAllMainPlugins(win);
 
   if (windowPosition) {
     const { x: windowX, y: windowY } = windowPosition;
@@ -439,19 +487,17 @@ async function createMainWindow() {
     }
   }
 
-  if (windowMaximized) {
-    win.maximize();
-  }
-
   win.setAlwaysOnTop(Boolean(config.get('options.alwaysOnTop')));
 
-  const urlToLoad = config.get('options.resumeOnStart')
-    ? config.get('url')
-    : config.defaultConfig.url;
+  const urlToLoad = shouldStartInSpotifyMode()
+    ? getSpotifyBackdropUrl(useInlineMenu)
+    : config.get('options.resumeOnStart')
+      ? config.get('url')
+      : config.defaultConfig.url;
   win.on('closed', onClosed);
 
   win.on('move', () => {
-    if (win.isMaximized()) {
+    if (win.isMaximized() || isMiniMode()) {
       return;
     }
 
@@ -462,6 +508,10 @@ async function createMainWindow() {
   let winWasMaximized: boolean;
 
   win.on('resize', () => {
+    if (isMiniMode()) {
+      return;
+    }
+
     const [width, height] = win.getSize();
     const isMaximized = win.isMaximized();
 
@@ -501,13 +551,22 @@ async function createMainWindow() {
     showUnresponsiveDialog(win, details);
   });
 
-  win.once('ready-to-show', () => {
-    if (config.get('options.appVisible')) {
-      win.show();
+  if (config.get('options.appVisible')) {
+    if (windowMaximized) {
+      win.maximize();
     }
-  });
+    win.show();
+    refreshStartupWindowIcon(win);
+    logPerf('window-shown');
+  }
 
   removeContentSecurityPolicy();
+
+  if (perfEnabled) {
+    win.webContents.once('dom-ready', () => logPerf('dom-ready'));
+    win.webContents.once('did-finish-load', () => logPerf('did-finish-load'));
+    ipcMain.once('peard:player-api-loaded', () => logPerf('player-api-loaded'));
+  }
 
   win.webContents.on('dom-ready', () => {
     if (useInlineMenu && is.windows()) {
@@ -537,9 +596,12 @@ async function createMainWindow() {
     }
   });
 
-  win.webContents.loadURL(urlToLoad);
+  if (autoLoad) {
+    win.webContents.loadURL(urlToLoad);
+    logPerf('loadURL-started');
+  }
 
-  return win;
+  return { win, urlToLoad };
 }
 
 app.once('browser-window-created', (_event, win) => {
@@ -642,24 +704,65 @@ app.on('window-all-closed', () => {
   globalShortcut.unregisterAll();
 });
 
-app.on('activate', async () => {
+app.on('activate', () => {
   // On OS X it's common to re-create a window in the app when the
   // dock icon is clicked and there are no other windows open.
   if (mainWindow === null) {
-    mainWindow = await createMainWindow();
+    mainWindow = createMainWindow(true).win;
   } else if (!mainWindow.isVisible()) {
     mainWindow.show();
   }
 });
 
+let cachedRendererScriptPath: string | null = null;
+let cachedRendererScriptUrl: string | null = null;
+
+function resolveRendererScript() {
+  if (!cachedRendererScriptPath || !cachedRendererScriptUrl) {
+    const rendererPath = path.join(__dirname, '..', 'renderer');
+    const html = fs.readFileSync(path.join(rendererPath, 'index.html'), 'utf-8');
+    const match = html.match(/<script[^>]+src=["']([^"']+)["']/i);
+    if (!match?.[1]) {
+      throw new Error('Could not locate renderer script in index.html');
+    }
+    cachedRendererScriptPath = path.join(rendererPath, match[1]);
+    cachedRendererScriptUrl = url.pathToFileURL(cachedRendererScriptPath).toString();
+  }
+  return [
+    cachedRendererScriptUrl,
+    fs.readFileSync(cachedRendererScriptPath, 'utf-8') + ';0',
+  ] as const;
+}
+
 app.whenReady().then(async () => {
+  logPerf('app-ready');
+  setActiveAppMode(shouldStartInSpotifyMode() ? 'spotify' : 'youtube-music');
+  setWindowsAppUserModelId();
+
+  // Warm DNS + TCP + TLS sockets to YouTube Music immediately before window creation.
+  if (!shouldStartInSpotifyMode()) {
+    session.defaultSession.preconnect({
+      url: 'https://music.\u0079\u006f\u0075\u0074\u0075\u0062\u0065.com',
+      numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://www.\u0079\u006f\u0075\u0074\u0075\u0062\u0065.com',
+      numSockets: 2,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://lh3.googleusercontent.com',
+      numSockets: 2,
+    });
+  }
+
   const configuredLanguage = config.get('options.language');
   const activeLanguage = resolveLanguage(configuredLanguage || 'en');
   if (configuredLanguage !== activeLanguage) {
     config.set('options.language', activeLanguage);
   }
 
-  await loadI18n().then(async () => {
+  // Load i18n in parallel while the window is created and starts fetching YouTube Music.
+  const i18nReady = loadI18n().then(async () => {
     await setLanguage(activeLanguage);
     console.log(LoggerPrefix, t('main.console.i18n.loaded'));
   });
@@ -678,8 +781,6 @@ app.whenReady().then(async () => {
       clearTimeout(clearCacheTimeout);
     }, 20_000);
   }
-
-  initializeAppIcon();
 
   ipcMain.on('get-renderer-script', (event) => {
     // Inject index.html file as string using insertAdjacentHTML
@@ -712,29 +813,42 @@ app.whenReady().then(async () => {
       `,
       ];
     } else {
-      const rendererPath = path.join(__dirname, '..', 'renderer');
-      const indexHTML = parse(
-        fs.readFileSync(path.join(rendererPath, 'index.html'), 'utf-8'),
-      );
-      const scriptSrc = indexHTML.querySelector('script')!;
-      const scriptPath = path.join(
-        rendererPath,
-        scriptSrc.getAttribute('src')!,
-      );
-      const scriptString = fs.readFileSync(scriptPath, 'utf-8');
-      event.returnValue = [
-        url.pathToFileURL(scriptPath).toString(),
-        scriptString + ';0',
-      ];
+      event.returnValue = [...resolveRendererScript()];
     }
   });
 
-  mainWindow = await createMainWindow();
-  await setApplicationMenu(mainWindow);
-  await refreshMenu(mainWindow);
-  setUpTray(app, mainWindow);
-
+  const { win, urlToLoad } = createMainWindow(false);
+  mainWindow = win;
   setupProtocolHandler(mainWindow);
+
+  // Load i18n and main plugins (IPC handlers, webRequest hooks) before loadURL
+  // while the window is already visible and preconnect sockets are warming up.
+  await i18nReady;
+  await loadAllMainPlugins(mainWindow);
+  if (!mainWindow.isDestroyed()) {
+    mainWindow.webContents.loadURL(urlToLoad);
+    logPerf('loadURL-started');
+    setUpTray(app, mainWindow);
+  }
+
+  // Defer non-critical menu/shortcut/login-item work off the critical startup path.
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      ensureMenuReady(mainWindow);
+    }
+  }, 150);
+
+  setTimeout(() => {
+    registerWindowsShortcut();
+    if (!isTesting()) {
+      app.setLoginItemSettings({
+        openAtLogin: config.get('options.startAtLogin'),
+      });
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      setupAutoUpdater(mainWindow);
+    }
+  }, 1500);
 
   app.on('second-instance', (_, commandLine) => {
     const uri = `${APP_PROTOCOL}://`;
@@ -769,13 +883,6 @@ app.whenReady().then(async () => {
 
     mainWindow.focus();
   });
-
-  // Autostart at login
-  if (!isTesting()) {
-    app.setLoginItemSettings({
-      openAtLogin: config.get('options.startAtLogin'),
-    });
-  }
 
   // Optimized for Mac OS X
   if (is.macOS() && !config.get('options.appVisible')) {
