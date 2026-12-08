@@ -1,6 +1,6 @@
 # Tempo Desktop
 
-**Version `0.0.4` (`v0.0.4`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
+**Version `0.0.5` (`v0.0.5`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
 
 > [!IMPORTANT]
 > **Disclaimer:** This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or connected to Google LLC, YouTube, or Spotify AB. Product names, logos, and trademarks belong to their respective owners and are used for identification purposes only. You use this software at your own risk.
@@ -12,9 +12,20 @@
 - **Custom Player Layout:** Centered playback bar with smooth drag-and-scrub progress slider, horizontal volume slider, **Song / Video** capsule switcher, draggable + click-to-play queue ordering, and segmented sidebar navigation slider.
 - **Built-in Native Spotify Mode:** Switch between YouTube Music and the native Windows Spotify desktop app inside the same window from the left sidebar using a 100% isolated Tempo runtime and private cache (never modifying your installed Spotify), unloading YouTube Music while Spotify is active to save RAM and automatically restoring the last used mode on startup.
 - **Synced Lyrics:** Preconfigured with **LRCLib** (default) and **YTMusic** providers, with lazy on-demand romanization.
-- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.4`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
+- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.5`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
 
 ---
+
+## What's New in Version 0.0.5
+
+- **Unified Ambient Obsidian Chrome for Spotify (Top Bar, Search, Your Library, Queue & Now Playing View):**
+  - **Top Navigation Bar & Search Pill:** Subtle crossfading album-color ambient wash in `#global-nav-bar`, optically aligned `44px` controls, modern smoked obsidian search pill with dynamic-accent focus state, and matching dark search suggestions dropdown floating cleanly above the main view.
+  - **Left Sidebar (`Your Library` / `Tvoje knihovna`):** Quiet top-down album ambient wash, smoked `+ Create` pill and filter chips, rounded inline library search input with dynamic focus ring, refined hover/selected row surfaces, `7px` cover rounding preserving circular `50%` artist avatars, smoked placeholder tiles for empty playlists, and full collapsed icon-rail support.
+  - **Right Sidebar (`Queue` / `Fronta` & `Recently Played`):** Subtle top-down album ambient wash, dynamic-accent active tab indicator, editorial uppercase section headers, smoked `Now Playing` spotlight card without loud borders, calm upcoming rows, unified `7px` artwork & hover scrim rounding, and thin scrollbar.
+  - **Right Sidebar (`Now Playing View` / `Právě hraje`):** Matching obsidian panel with top album ambient wash, transparent-to-frosted-glass header on scroll, crisp `12px` media framing for both video and Canvas/audio modes, frosted `Switch to Audio / Video` pill, smoked `About the Artist` card with seamless photo-to-bio fade, and unified `14px` elevation for Credits, Merch, Lyrics Preview, and Next-in-Queue cards.
+  - **Reliable Right-Panel Detection:** Tracks Spotify's `right-sidebar` grid container directly so switching between Queue and Now Playing View stays responsive after startup.
+- **Spotify Audio Quality Refinements:**
+  - Set **Automatic** (`Automaticky`) as the first option and first-launch default, removed the redundant auto-adjust quality toggle, added immediate track reload when upgrading or playing uncached tracks, and added cache-aware quality pill & telemetry reporting when a track plays from local cache.
 
 ## What's New in Version 0.0.4
 
@@ -52,8 +63,8 @@
 
 Depending on the release format in **Releases**, choose one of the following:
 
-- **`Tempo-Desktop-Portable-0.0.4-x64.exe`** — Single standalone executable that launches directly without installation.
-- **`Tempo-Desktop-Setup-0.0.4-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
+- **`Tempo-Desktop-Portable-0.0.5-x64.exe`** — Single standalone executable that launches directly without installation.
+- **`Tempo-Desktop-Setup-0.0.5-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
 - **`Tempo-Desktop-win-x64.zip`** — Portable archive; extract the entire folder and run `Tempo Desktop.exe`.
 
 > [!NOTE]
@@ -79,8 +90,8 @@ pnpm typecheck
 pnpm dist:win:dir
 
 # Single executables for GitHub Releases -> pack/
-pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.4-x64.exe
-pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.4-x64.exe
+pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.5-x64.exe
+pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.5-x64.exe
 pnpm dist:win             # -> both installer and portable executables
 ```
 
