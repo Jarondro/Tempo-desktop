@@ -726,6 +726,17 @@
   navAmbientLayerB.dataset.active = 'false';
   navAmbientWrap.append(navAmbientLayerA, navAmbientLayerB);
 
+  const queueAmbientWrap = document.createElement('div');
+  queueAmbientWrap.className = 'tempo-sp-queue-ambient';
+  queueAmbientWrap.setAttribute('aria-hidden', 'true');
+  const queueAmbientLayerA = document.createElement('div');
+  queueAmbientLayerA.className = 'tempo-sp-queue-ambient-layer';
+  queueAmbientLayerA.dataset.active = 'true';
+  const queueAmbientLayerB = document.createElement('div');
+  queueAmbientLayerB.className = 'tempo-sp-queue-ambient-layer';
+  queueAmbientLayerB.dataset.active = 'false';
+  queueAmbientWrap.append(queueAmbientLayerA, queueAmbientLayerB);
+
   const ambientState = {
     canvas: null,
     ctx: null,
@@ -779,6 +790,20 @@
     );
   }
 
+  function buildQueueAmbientGradient(palette) {
+    const c1 = palette.ambient1Rgb;
+    const c2 = palette.ambient2Rgb;
+    const topOp = palette.isNeutral ? 0.13 : 0.24;
+    const topMid = palette.isNeutral ? 0.05 : 0.095;
+    const sideOp = palette.isNeutral ? 0.065 : 0.125;
+    const cardGlow = palette.isNeutral ? 0.04 : 0.085;
+    return (
+      `radial-gradient(ellipse 110% 34% at 22% 0%, rgba(${c1}, ${topOp}) 0%, rgba(${c1}, ${topMid}) 46%, transparent 78%), ` +
+      `radial-gradient(ellipse 80% 26% at 86% 8%, rgba(${c2}, ${sideOp}) 0%, transparent 72%), ` +
+      `radial-gradient(ellipse 92% 24% at 24% 24%, rgba(${c1}, ${cardGlow}) 0%, transparent 70%)`
+    );
+  }
+
   function applySpotifyPalette(palette) {
     const pal = palette || DEFAULT_NEUTRAL_PALETTE;
     const key = `${pal.accent}|${pal.ambient1Rgb}|${pal.ambient2Rgb}`;
@@ -797,20 +822,26 @@
 
     const nextBg = buildAmbientLayerGradient(pal);
     const nextNavBg = buildNavAmbientGradient(pal);
+    const nextQueueBg = buildQueueAmbientGradient(pal);
     const nextIdx = ambientState.activeLayerIndex === 0 ? 1 : 0;
     const incoming = nextIdx === 0 ? ambientLayerA : ambientLayerB;
     const outgoing = nextIdx === 0 ? ambientLayerB : ambientLayerA;
     const navIncoming = nextIdx === 0 ? navAmbientLayerA : navAmbientLayerB;
     const navOutgoing = nextIdx === 0 ? navAmbientLayerB : navAmbientLayerA;
+    const queueIncoming = nextIdx === 0 ? queueAmbientLayerA : queueAmbientLayerB;
+    const queueOutgoing = nextIdx === 0 ? queueAmbientLayerB : queueAmbientLayerA;
 
     incoming.style.backgroundImage = nextBg;
     navIncoming.style.backgroundImage = nextNavBg;
+    queueIncoming.style.backgroundImage = nextQueueBg;
     // Commit paint before crossfade when supported
     requestAnimationFrame(() => {
       incoming.dataset.active = 'true';
       outgoing.dataset.active = 'false';
       navIncoming.dataset.active = 'true';
       navOutgoing.dataset.active = 'false';
+      queueIncoming.dataset.active = 'true';
+      queueOutgoing.dataset.active = 'false';
       ambientState.activeLayerIndex = nextIdx;
     });
   }
@@ -983,11 +1014,32 @@
     }
   }
 
+  function ensureQueueAmbientMounted() {
+    const panel = document.querySelector('#Desktop_PanelContainer_Id');
+    const isQueuePanel = Boolean(panel && panel.querySelector('#queue-tab'));
+    if (!isQueuePanel) {
+      if (queueAmbientWrap.isConnected) queueAmbientWrap.remove();
+      return;
+    }
+    if (queueAmbientWrap.parentElement !== panel) {
+      panel.prepend(queueAmbientWrap);
+    }
+    const activeQueueLayer =
+      ambientState.activeLayerIndex === 0 ? queueAmbientLayerA : queueAmbientLayerB;
+    if (!activeQueueLayer.style.backgroundImage) {
+      activeQueueLayer.style.backgroundImage = buildQueueAmbientGradient(
+        ambientState.currentPalette || DEFAULT_NEUTRAL_PALETTE,
+      );
+    }
+  }
+
   function syncAmbientState() {
     ambientWrap.hidden = !prefs.animEnabled;
     navAmbientWrap.hidden = !prefs.animEnabled;
+    queueAmbientWrap.hidden = !prefs.animEnabled;
     if (prefs.animEnabled) {
       ensureNavAmbientMounted();
+      ensureQueueAmbientMounted();
       const bar = document.querySelector('[data-testid="now-playing-bar"]');
       if (bar) {
         ensureAmbientMounted(bar);
@@ -2718,6 +2770,230 @@
       background-color: transparent !important;
     }
 
+    /* Refined Modern Queue Sidebar (Fronta / Nedávno přehrávané)
+       (Deep obsidian panel with quiet top album-color ambient wash,
+       harmonized active tab indicator, editorial section headers,
+       subtle Now Playing spotlight card, airy upcoming track rows — zero AI neon) */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) {
+      position: relative !important;
+      isolation: isolate;
+      overflow: hidden !important;
+      border-radius: 12px !important;
+      background-color: #0d0d10 !important;
+      background-image: none !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.048),
+        inset 0 1px 0 rgba(255, 255, 255, 0.065) !important;
+    }
+
+    .tempo-sp-queue-ambient {
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      overflow: hidden;
+      pointer-events: none;
+      contain: strict;
+    }
+
+    html[data-tempo-anim="off"] .tempo-sp-queue-ambient,
+    .tempo-sp-queue-ambient[hidden] {
+      display: none !important;
+    }
+
+    .tempo-sp-queue-ambient::after {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        rgba(var(--tempo-sp-ambient-1-rgb), 0.34) 0%,
+        rgba(var(--tempo-sp-ambient-2-rgb), 0.18) 52%,
+        rgba(255, 255, 255, 0.04) 100%
+      );
+      pointer-events: none;
+    }
+
+    .tempo-sp-queue-ambient-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transform: translateZ(0);
+      will-change: opacity;
+      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .tempo-sp-queue-ambient-layer[data-active="true"] {
+      opacity: 1;
+    }
+
+    /* Let ambient wash breathe cleanly behind the Queue header and scroll area */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient),
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient) > div:first-child {
+      background-color: transparent !important;
+      background-image: none !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient) > div:first-child {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* Tabs (Fronta / Nedávno přehrávané) + Close button */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id :is(#queue-tab, #history-tab) {
+      font-size: 13.5px !important;
+      font-weight: 600 !important;
+      letter-spacing: -0.01em !important;
+      color: rgba(255, 255, 255, 0.5) !important;
+      transition: color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id :is(#queue-tab, #history-tab):hover {
+      color: rgba(255, 255, 255, 0.86) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id :is(#queue-tab, #history-tab)[aria-selected="true"] {
+      color: #f5f5f7 !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id :is(#queue-tab, #history-tab)[aria-selected="true"]::before {
+      background-color: var(--tempo-sp-accent) !important;
+      border-radius: 9999px !important;
+      height: 2px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) [data-testid="PanelHeader_CloseButton"] {
+      color: rgba(255, 255, 255, 0.56) !important;
+      transition: background-color 150ms ease, color 150ms ease, transform 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) [data-testid="PanelHeader_CloseButton"]:hover {
+      background-color: rgba(255, 255, 255, 0.085) !important;
+      color: #ffffff !important;
+    }
+
+    /* Editorial section labels (PRÁVĚ HRAJE / DALŠÍ V POŘADÍ) */
+    html:not([data-tempo-anim="off"]) #queue-panel h2[data-encore-id="text"],
+    html:not([data-tempo-anim="off"]) #history-panel h2[data-encore-id="text"] {
+      font-size: 11px !important;
+      font-weight: 650 !important;
+      letter-spacing: 0.06em !important;
+      text-transform: uppercase !important;
+      color: rgba(255, 255, 255, 0.46) !important;
+    }
+
+    /* Clear-queue / secondary section action buttons inside Queue */
+    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button {
+      padding: 4px 10px !important;
+      border: 1px solid rgba(255, 255, 255, 0.09) !important;
+      border-radius: 9999px !important;
+      background-color: rgba(255, 255, 255, 0.045) !important;
+      color: rgba(255, 255, 255, 0.72) !important;
+      font-size: 11.5px !important;
+      font-weight: 550 !important;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button:hover {
+      background-color: rgba(255, 255, 255, 0.1) !important;
+      border-color: rgba(255, 255, 255, 0.16) !important;
+      color: #ffffff !important;
+    }
+
+    /* Hero Now-Playing card (first section inside #queue-panel) */
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [data-encore-id="listRow"] {
+      border-radius: 12px !important;
+      background-color: rgba(255, 255, 255, 0.042) !important;
+      background-image:
+        radial-gradient(
+          ellipse 76% 175% at 8% 50%,
+          rgba(var(--tempo-sp-ambient-1-rgb), 0.19) 0%,
+          rgba(var(--tempo-sp-ambient-1-rgb), 0.05) 48%,
+          transparent 76%
+        ),
+        linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.03) 0%,
+          transparent 100%
+        ) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.095),
+        0 6px 18px rgba(0, 0, 0, 0.30) !important;
+      transition: background-color 160ms ease, box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [data-encore-id="listRow"]:hover {
+      background-color: rgba(255, 255, 255, 0.068) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.125),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 8px 22px rgba(0, 0, 0, 0.36) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [id^="listrow-title-"],
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [id^="listrow-title-"] * {
+      color: var(--tempo-sp-accent) !important;
+      font-weight: 600 !important;
+      letter-spacing: -0.01em;
+    }
+
+    /* Upcoming & Recently Played rows — calm, airy, borderless until hovered */
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:not(:first-child) [data-encore-id="listRow"],
+    html:not([data-tempo-anim="off"]) #history-panel [data-encore-id="listRow"] {
+      border-radius: 10px !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:not(:first-child) [data-encore-id="listRow"]:hover,
+    html:not([data-tempo-anim="off"]) #history-panel [data-encore-id="listRow"]:hover {
+      background-color: rgba(255, 255, 255, 0.052) !important;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.048) !important;
+    }
+
+    /* Crisp artwork & hover-overlay rounding across Queue & History */
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> img[data-testid="entity-image"]),
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> div > img[data-testid="entity-image"]) {
+      border-radius: 7px !important;
+      overflow: hidden !important;
+    }
+
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> div > img[data-testid="entity-image"]) {
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+    }
+
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] img {
+      border-radius: 7px !important;
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"]:hover img {
+      transform: scale(1.035);
+    }
+
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [id^="listrow-title-"] {
+      color: #f2f2f5;
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: -0.008em;
+    }
+
+    /* Thin refined scrollbar inside Queue panel */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-vertical {
+      width: 6px !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-handle {
+      background-color: rgba(255, 255, 255, 0.14) !important;
+      border-radius: 9999px !important;
+      transition: background-color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) .os-scrollbar-handle:hover {
+      background-color: rgba(255, 255, 255, 0.28) !important;
+    }
+
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
     #tempo-spotify-dialog {
       position: fixed;
@@ -3725,6 +4001,7 @@
       [data-testid="now-playing-bar"] *,
       .tempo-sp-ambient-layer,
       .tempo-sp-nav-ambient-layer,
+      .tempo-sp-queue-ambient-layer,
       .tempo-sp-tooltip,
       .tempo-sp-scrub-sheen,
       .tempo-sp-hover-caret,
@@ -4376,6 +4653,7 @@
   let observerMode = 'none'; // 'none' | 'wide' | 'narrow'
   let observedBarEl = null;
   let observedNavEl = null;
+  let observedRightSidebarEl = null;
   let hiddenGcTimer = 0;
 
   function trimSpotifyUiMemory() {
@@ -4414,7 +4692,9 @@
       if (
         observerMode === 'narrow' &&
         ((observedBarEl && !observedBarEl.isConnected) ||
-          (observedNavEl && !observedNavEl.isConnected))
+          (observedNavEl && !observedNavEl.isConnected) ||
+          (observedRightSidebarEl && !observedRightSidebarEl.isConnected) ||
+          (!observedRightSidebarEl && document.querySelector('.Root__right-sidebar')))
       ) {
         updateObserverTargets(null);
         scheduleDomSync();
@@ -4438,6 +4718,10 @@
         scheduleDomSync();
         return;
       }
+      if (prefs.animEnabled) {
+        if (!navAmbientWrap.isConnected) ensureNavAmbientMounted();
+        ensureQueueAmbientMounted();
+      }
       checkTrackTransition(bar);
     });
   });
@@ -4449,6 +4733,8 @@
       document.querySelector('#global-nav-bar') ||
       (home && home.parentElement) ||
       null;
+    const rightSidebar = document.querySelector('.Root__right-sidebar');
+    const topContainer = document.querySelector('.Root__top-container');
     const needsCoreAdApis =
       apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
     const readyForNarrow =
@@ -4464,7 +4750,8 @@
       if (
         observerMode === 'narrow' &&
         observedBarEl === bar &&
-        observedNavEl === navRoot
+        observedNavEl === navRoot &&
+        observedRightSidebarEl === rightSidebar
       ) {
         return;
       }
@@ -4474,10 +4761,17 @@
       if (mainEl && mainEl !== document.body) {
         observer.observe(mainEl, { childList: true, subtree: false });
       }
+      if (topContainer && topContainer !== document.body && topContainer !== mainEl) {
+        observer.observe(topContainer, { childList: true, subtree: false });
+      }
       observer.observe(navRoot, { childList: true, subtree: true });
       observer.observe(bar, { childList: true, subtree: true });
+      if (rightSidebar) {
+        observer.observe(rightSidebar, { childList: true, subtree: true });
+      }
       observedBarEl = bar;
       observedNavEl = navRoot;
+      observedRightSidebarEl = rightSidebar;
       observerMode = 'narrow';
       return;
     }
@@ -4487,6 +4781,7 @@
       observer.observe(document.body, { childList: true, subtree: true });
       observedBarEl = null;
       observedNavEl = null;
+      observedRightSidebarEl = null;
       observerMode = 'wide';
     }
   }
@@ -4495,7 +4790,10 @@
     mountFrame = 0;
     applyVisualPrefs();
     ensureHeaderButtonsMounted();
-    if (prefs.animEnabled) ensureNavAmbientMounted();
+    if (prefs.animEnabled) {
+      ensureNavAmbientMounted();
+      ensureQueueAmbientMounted();
+    }
     if (prefs.adBlockEnabled) silenceDomAdCards();
     const bar = document.querySelector('[data-testid="now-playing-bar"]');
     ensureAmbientMounted(bar);
