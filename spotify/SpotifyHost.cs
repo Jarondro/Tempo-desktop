@@ -15,6 +15,7 @@ internal sealed class SpotifyHost : Form
 
     private readonly IntPtr parent;
     private readonly int header;
+    private readonly bool integratedOverlay;
     private readonly string nativeSpotifyExe;
     private readonly NativePatchOptions patchOptions;
 
@@ -84,6 +85,10 @@ internal sealed class SpotifyHost : Form
     private bool wasVisible;
     private bool wasForeground;
     private bool wasMouseDown;
+    private bool captionDragPending;
+    private PointStruct captionDragStartPt;
+    private long lastCaptionClickMs;
+    private PointStruct lastCaptionClickPt;
     private int focusRetryTicks;
     private long lastAutoFocusMs;
     private long attachedAtMs = -1;
@@ -105,6 +110,20 @@ internal sealed class SpotifyHost : Form
     private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr window, IntPtr hRgn, bool bRedraw);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")]
+    private static extern int CombineRgn(IntPtr dest, IntPtr src1, IntPtr src2, int mode);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
@@ -137,6 +156,10 @@ internal sealed class SpotifyHost : Form
     private const int VK_LBUTTON = 0x01;
     private const int WM_SETFOCUS = 0x0007;
     private const int WM_MOUSEACTIVATE = 0x0021;
+    private const uint WM_NCLBUTTONDOWN = 0x00A1;
+    private const uint WM_NCLBUTTONDBLCLK = 0x00A3;
+    private const int HTCAPTION = 2;
+    private const int RGN_DIFF = 4;
     private const int MA_ACTIVATE = 1;
     private const long WS_EX_CONTROLPARENT = 0x00010000L;
 
@@ -170,11 +193,12 @@ internal sealed class SpotifyHost : Form
         bool enableAdBlock = args.Length < 5 || !string.Equals(args[4], "0", StringComparison.Ordinal);
         bool enableHideUpgrade = args.Length < 6 || !string.Equals(args[5], "0", StringComparison.Ordinal);
         string adBlockSyncRev = args.Length >= 7 ? args[6] : "0";
+        bool integratedOverlay = args.Length >= 8 && string.Equals(args[7], "1", StringComparison.Ordinal);
         var patchOpts = new NativePatchOptions(enhanceNative, enableAdBlock, enableHideUpgrade, adBlockSyncRev);
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var window = new SpotifyHost(new IntPtr(hwnd), header, nativeExe, patchOpts))
+        using (var window = new SpotifyHost(new IntPtr(hwnd), header, integratedOverlay, nativeExe, patchOpts))
         {
             if (!window.Attach())
             {
@@ -252,10 +276,11 @@ internal sealed class SpotifyHost : Form
         base.WndProc(ref m);
     }
 
-    private SpotifyHost(IntPtr parent, int header, string nativeExePath, NativePatchOptions options)
+    private SpotifyHost(IntPtr parent, int header, bool integratedOverlay, string nativeExePath, NativePatchOptions options)
     {
         this.parent = parent;
         this.header = header;
+        this.integratedOverlay = integratedOverlay;
         nativeSpotifyExe = NativeSpotifyController.FindSpotifyExecutable(nativeExePath);
         patchOptions = options ?? new NativePatchOptions(true, true, true, "0");
 
@@ -418,14 +443,35 @@ internal sealed class SpotifyHost : Form
 
     private Rect lastBounds;
     private uint lastDpi;
+    private bool lastZoomed;
 
-    private bool IsCursorInsideNativeHost()
+    private static IntPtr MakeLParam(int x, int y)
     {
+        return new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+    }
+
+    private bool IsPointInOverlayCutout(PointStruct pt, Rect hostBounds, uint dpi)
+    {
+        if (!integratedOverlay || header != 0) return false;
+        double scale = Math.Max(1.0, dpi / 96.0);
+        int cutW = (int)Math.Ceiling(142.0 * scale);
+        int cutH = (int)Math.Ceiling(64.0 * scale);
+        int topGap = IsZoomed(parent) ? 0 : Math.Max(3, (int)Math.Ceiling(4.0 * scale));
+        if (pt.Y < hostBounds.Top + topGap) return true;
+        return pt.X >= hostBounds.Right - cutW && pt.Y < hostBounds.Top + cutH;
+    }
+
+    private bool IsCursorInsideNativeHost(out PointStruct pt, out Rect bounds)
+    {
+        pt = new PointStruct();
+        bounds = new Rect();
         if (!nativeHost.Visible || !nativeHost.IsHandleCreated) return false;
-        PointStruct pt;
-        Rect bounds;
         if (!GetCursorPos(out pt) || !GetWindowRect(nativeHost.Handle, out bounds)) return false;
-        return pt.X >= bounds.Left && pt.X < bounds.Right && pt.Y >= bounds.Top && pt.Y < bounds.Bottom;
+        if (pt.X < bounds.Left || pt.X >= bounds.Right || pt.Y < bounds.Top || pt.Y >= bounds.Bottom)
+            return false;
+        if (IsPointInOverlayCutout(pt, bounds, CurrentDpi()))
+            return false;
+        return true;
     }
 
     private void UpdateActivation(bool restoreFocus = false)
@@ -445,6 +491,7 @@ internal sealed class SpotifyHost : Form
         {
             focusRetryTicks = 0;
             wasMouseDown = false;
+            captionDragPending = false;
             if (deactivated && initialized && nativeController.IsAttached)
             {
                 nativeController.NotifyWindowActive(false);
@@ -500,15 +547,85 @@ internal sealed class SpotifyHost : Form
             {
                 focusRetryTicks = 0;
                 wasMouseDown = false;
+                captionDragPending = false;
                 nativeController.NotifyWindowActive(false);
                 return;
             }
 
             if (!foreground) return;
 
+            PointStruct cursorPt;
+            Rect hostRect;
+            bool cursorInside = IsCursorInsideNativeHost(out cursorPt, out hostRect);
+            uint dpiNow = CurrentDpi();
+            double scaleNow = Math.Max(1.0, dpiNow / 96.0);
+            int captionBarH = (int)Math.Ceiling(64.0 * scaleNow);
+            bool cursorInCaptionBar =
+                integratedOverlay &&
+                header == 0 &&
+                cursorInside &&
+                cursorPt.Y < hostRect.Top + captionBarH;
+
+            int desiredInterval = (cursorInCaptionBar || captionDragPending) ? 16 : 50;
+            if (follow.Interval != desiredInterval) follow.Interval = desiredInterval;
+
             bool mouseDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            bool clickedInsideSpotify = mouseDownNow && !wasMouseDown && IsCursorInsideNativeHost();
+            bool mouseJustPressed = mouseDownNow && !wasMouseDown;
             wasMouseDown = mouseDownNow;
+
+            if (integratedOverlay && header == 0)
+            {
+                if (!mouseDownNow)
+                {
+                    captionDragPending = false;
+                }
+                else if (mouseJustPressed && cursorInCaptionBar)
+                {
+                    if (nativeController.HitTestScreenPoint(cursorPt.X, cursorPt.Y) == HTCAPTION)
+                    {
+                        long nowMs = focusClock.ElapsedMilliseconds;
+                        var dblSize = SystemInformation.DoubleClickSize;
+                        bool isDoubleClick =
+                            lastCaptionClickMs > 0 &&
+                            (nowMs - lastCaptionClickMs) <= SystemInformation.DoubleClickTime &&
+                            Math.Abs(cursorPt.X - lastCaptionClickPt.X) <= dblSize.Width &&
+                            Math.Abs(cursorPt.Y - lastCaptionClickPt.Y) <= dblSize.Height;
+
+                        if (isDoubleClick)
+                        {
+                            lastCaptionClickMs = 0;
+                            captionDragPending = false;
+                            nativeController.CancelInputCapture();
+                            ReleaseCapture();
+                            PostMessage(parent, WM_NCLBUTTONDBLCLK, new IntPtr(HTCAPTION), MakeLParam(cursorPt.X, cursorPt.Y));
+                            return;
+                        }
+
+                        lastCaptionClickMs = nowMs;
+                        lastCaptionClickPt = cursorPt;
+                        captionDragPending = true;
+                        captionDragStartPt = cursorPt;
+                        return;
+                    }
+                }
+                else if (captionDragPending)
+                {
+                    PointStruct movePt;
+                    if (GetCursorPos(out movePt) &&
+                        (Math.Abs(movePt.X - captionDragStartPt.X) >= 4 || Math.Abs(movePt.Y - captionDragStartPt.Y) >= 4))
+                    {
+                        captionDragPending = false;
+                        lastCaptionClickMs = 0;
+                        nativeController.CancelInputCapture();
+                        ReleaseCapture();
+                        PostMessage(parent, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), MakeLParam(movePt.X, movePt.Y));
+                        return;
+                    }
+                    return;
+                }
+            }
+
+            bool clickedInsideSpotify = mouseJustPressed && cursorInside;
 
             if (activated || clickedInsideSpotify)
             {
@@ -539,19 +656,52 @@ internal sealed class SpotifyHost : Form
         }
     }
 
+    private void ApplyHostCutoutRegion(int width, int height, uint dpi, bool zoomed)
+    {
+        if (!integratedOverlay || header != 0)
+        {
+            SetWindowRgn(Handle, IntPtr.Zero, true);
+            return;
+        }
+
+        // Expose Electron's native titleBarOverlay (- [] X) inside Spotify's top-right 142x64
+        // caption slot, plus a thin 4px top resize edge when unmaximized.
+        double scale = Math.Max(1.0, dpi / 96.0);
+        int topGap = zoomed ? 0 : Math.Max(3, (int)Math.Ceiling(4.0 * scale));
+        int cutW = Math.Min((int)Math.Ceiling(142.0 * scale), Math.Max(1, width / 3));
+        int cutH = Math.Min((int)Math.Ceiling(64.0 * scale), Math.Max(1, height / 4));
+
+        IntPtr fullRgn = CreateRectRgn(0, topGap, width, height);
+        IntPtr cutRgn = CreateRectRgn(Math.Max(0, width - cutW), 0, width, cutH);
+        IntPtr resultRgn = CreateRectRgn(0, 0, 0, 0);
+        CombineRgn(resultRgn, fullRgn, cutRgn, RGN_DIFF);
+        DeleteObject(fullRgn);
+        DeleteObject(cutRgn);
+
+        if (SetWindowRgn(Handle, resultRgn, true) == 0)
+        {
+            DeleteObject(resultRgn);
+        }
+    }
+
     private void FitParent(bool raise = false)
     {
         if (parent == IntPtr.Zero) return;
         Rect size;
         if (!IsWindow(parent) || !GetClientRect(parent, out size)) { Close(); return; }
         var dpi = GetDpiForWindow(parent);
-        if (!raise && dpi == lastDpi && size.Right == lastBounds.Right && size.Bottom == lastBounds.Bottom) return;
+        var zoomed = IsZoomed(parent);
+        if (!raise && dpi == lastDpi && zoomed == lastZoomed && size.Right == lastBounds.Right && size.Bottom == lastBounds.Bottom) return;
         var inset = header * (int)dpi / 96;
+        int w = Math.Max(1, size.Right);
+        int h = Math.Max(1, size.Bottom - inset);
         const uint noActivate = 0x0010;
-        if (SetWindowPos(Handle, IntPtr.Zero, 0, inset, size.Right, Math.Max(1, size.Bottom - inset), noActivate))
+        if (SetWindowPos(Handle, IntPtr.Zero, 0, inset, w, h, noActivate))
         {
+            ApplyHostCutoutRegion(w, h, dpi, zoomed);
             lastBounds = size;
             lastDpi = dpi;
+            lastZoomed = zoomed;
             if (nativeController.IsAttached)
             {
                 nativeController.SyncLayout(nativeHost, dpi, force: raise);

@@ -389,10 +389,11 @@ function createMainWindow(autoLoad = true) {
     storedInAppMenu?.enabled ?? defaultInAppMenuConfig.enabled,
   );
 
+  const startingInSpotify = shouldStartInSpotifyMode();
   const defaultTitleBarOverlayOptions: Electron.TitleBarOverlay = {
     color: '#00000000',
-    symbolColor: '#ffffff',
-    height: 32,
+    symbolColor: startingInSpotify ? '#e4e4e7' : '#ffffff',
+    height: startingInSpotify ? 64 : 68,
   };
 
   const decorations: Partial<BrowserWindowConstructorOptions> = {
@@ -570,12 +571,16 @@ function createMainWindow(autoLoad = true) {
 
   win.webContents.on('dom-ready', () => {
     if (useInlineMenu && is.windows()) {
+      const currentUrl = win.webContents.getURL();
+      const onSpotifyBackdrop = currentUrl.includes('spotify-backdrop.html');
+      const onYouTubeMusic = currentUrl.startsWith('https://music.youtube.com');
+      const baseHeight = onSpotifyBackdrop ? 64 : onYouTubeMusic ? 68 : 32;
       win.setTitleBarOverlay({
-        ...defaultTitleBarOverlayOptions,
-        height: Math.floor(
-          defaultTitleBarOverlayOptions.height! *
-            win.webContents.getZoomFactor(),
-        ),
+        color: '#00000000',
+        symbolColor: onSpotifyBackdrop ? '#e4e4e7' : '#ffffff',
+        height: onSpotifyBackdrop
+          ? 64
+          : Math.max(32, Math.floor(baseHeight * win.webContents.getZoomFactor())),
       });
     }
   });

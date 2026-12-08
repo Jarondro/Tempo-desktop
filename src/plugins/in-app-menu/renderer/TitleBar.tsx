@@ -71,14 +71,21 @@ export const TitleBar = (props: TitleBarProps) => {
   };
 
   onMount(() => {
+    const isIntegratedWindowsBar = !props.enableController && !props.isMacOS;
+    if (isIntegratedWindowsBar) {
+      document.documentElement.dataset.tempoIntegratedTitlebar = 'true';
+    }
     props.ipc.on('window-maximize', refetch);
     props.ipc.on('window-unmaximize', refetch);
     window.addEventListener('mousemove', trackMouse, { passive: true });
     document.addEventListener('scroll', updateScroll, true);
-  });
-  onCleanup(() => {
-    window.removeEventListener('mousemove', trackMouse);
-    document.removeEventListener('scroll', updateScroll, true);
+    onCleanup(() => {
+      if (isIntegratedWindowsBar) {
+        delete document.documentElement.dataset.tempoIntegratedTitlebar;
+      }
+      window.removeEventListener('mousemove', trackMouse);
+      document.removeEventListener('scroll', updateScroll, true);
+    });
   });
 
   return (

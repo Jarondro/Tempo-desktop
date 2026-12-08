@@ -112,7 +112,7 @@ export function setMiniMode(win: BrowserWindow, enabled: boolean): boolean {
   if (savedMaximized) {
     win.maximize();
   }
-  applyOverlayHeight(win, 32);
+  applyOverlayHeight(win, 68);
   win.webContents.send('tempo:mini-mode-changed', false);
   return false;
 }

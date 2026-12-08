@@ -792,12 +792,13 @@
     const centerOp = palette.isNeutral ? 0.10 : 0.19;
     const centerMid = palette.isNeutral ? 0.04 : 0.075;
     const leftOp = palette.isNeutral ? 0.065 : 0.125;
-    const rightOp = palette.isNeutral ? 0.055 : 0.10;
+    const rightOp = palette.isNeutral ? 0.05 : 0.095;
     return (
+      'linear-gradient(90deg, transparent calc(100% - 216px), #070709 calc(100% - 142px)), ' +
       'linear-gradient(180deg, rgba(7, 7, 9, 0.58) 0%, rgba(7, 7, 9, 0.06) 32%, transparent 64%, rgba(0, 0, 0, 0.52) 100%), ' +
       `radial-gradient(ellipse 46% 180% at 50% 54%, rgba(${c1}, ${centerOp}) 0%, rgba(${c1}, ${centerMid}) 50%, transparent 78%), ` +
       `radial-gradient(ellipse 30% 160% at 15% 54%, rgba(${c2}, ${leftOp}) 0%, transparent 74%), ` +
-      `radial-gradient(ellipse 26% 150% at 86% 54%, rgba(${c2}, ${rightOp}) 0%, transparent 72%)`
+      `radial-gradient(ellipse 22% 145% at 74% 54%, rgba(${c2}, ${rightOp}) 0%, transparent 70%)`
     );
   }
 
@@ -2637,8 +2638,8 @@
         transparent 6%,
         rgba(255, 255, 255, 0.035) 26%,
         rgba(var(--tempo-sp-ambient-1-rgb), 0.11) 50%,
-        rgba(255, 255, 255, 0.035) 74%,
-        transparent 94%
+        rgba(255, 255, 255, 0.035) 72%,
+        transparent calc(100% - 148px)
       );
       pointer-events: none;
     }

@@ -66,6 +66,8 @@ internal sealed class NativeSpotifyController : IDisposable
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+    [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
@@ -120,7 +122,10 @@ internal sealed class NativeSpotifyController : IDisposable
     private const uint WM_SETFOCUS = 0x0007;
     private const uint WM_CLOSE = 0x0010;
     private const uint WM_ACTIVATEAPP = 0x001C;
+    private const uint WM_CANCELMODE = 0x001F;
+    private const uint WM_NCHITTEST = 0x0084;
     private const uint WM_NCACTIVATE = 0x0086;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
     private const int WA_INACTIVE = 0;
     private const int WA_ACTIVE = 1;
     private const int RGN_DIFF = 4;
@@ -545,13 +550,35 @@ internal sealed class NativeSpotifyController : IDisposable
         lastDpi = dpi;
     }
 
+    public int HitTestScreenPoint(int screenX, int screenY)
+    {
+        if (spotifyHwnd == IntPtr.Zero || !IsWindow(spotifyHwnd)) return 0;
+        IntPtr lParam = new IntPtr(((screenY & 0xFFFF) << 16) | (screenX & 0xFFFF));
+        IntPtr result;
+        if (SendMessageTimeout(spotifyHwnd, WM_NCHITTEST, IntPtr.Zero, lParam, SMTO_ABORTIFHUNG, 60, out result) == IntPtr.Zero)
+            return 0;
+        return unchecked((int)result.ToInt64());
+    }
+
+    public void CancelInputCapture()
+    {
+        if (spotifyHwnd == IntPtr.Zero || !IsWindow(spotifyHwnd)) return;
+        IntPtr ignored;
+        SendMessageTimeout(spotifyHwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
+        IntPtr target = ResolveFocusTarget();
+        if (target != IntPtr.Zero && target != spotifyHwnd)
+        {
+            SendMessageTimeout(target, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
+        }
+    }
+
     private static void ApplyCaptionCutoutRegion(IntPtr hwnd, int width, int height, uint dpi)
     {
         // Mask Spotify Desktop's own duplicate top-right window controls (- [] X)
         // so only Tempo Desktop's single native window frame controls remain active.
         double scale = Math.Max(1.0, dpi / 96.0);
         int maskW = Math.Min((int)Math.Ceiling(142.0 * scale), Math.Max(1, width / 3));
-        int maskH = Math.Min((int)Math.Ceiling(56.0 * scale), Math.Max(1, height / 4));
+        int maskH = Math.Min((int)Math.Ceiling(64.0 * scale), Math.Max(1, height / 4));
 
         IntPtr fullRgn = CreateRectRgn(0, 0, width, height);
         IntPtr cutRgn = CreateRectRgn(Math.Max(0, width - maskW), 0, width, maskH);

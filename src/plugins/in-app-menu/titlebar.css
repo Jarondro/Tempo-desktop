@@ -103,3 +103,44 @@ ytmusic-browse-response .ytmusic-responsive-list-item-renderer {
 ytmusic-player[player-ui-state='FULLSCREEN'] {
   margin-top: calc(var(--menu-bar-height, 32px) * -1) !important;
 }
+
+/* Windows integrated titlebar: merge native - [] X directly into ytmusic-nav-bar
+   with zero separate black titlebar strip above the app (only when ytmusic-nav-bar is present,
+   preserving the standard top bar on Google sign-in / consent pages) */
+html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) {
+  --menu-bar-height: 0px !important;
+}
+
+html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) #ytmd-title-bar-main-panel {
+  display: none !important;
+}
+
+html[data-tempo-integrated-titlebar='true'] ytmusic-nav-bar,
+html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) #nav-bar-background.ytmusic-app-layout {
+  -webkit-app-region: drag;
+}
+
+html[data-tempo-integrated-titlebar='true']
+  ytmusic-nav-bar
+  :is(
+    a,
+    button,
+    input,
+    ytmusic-search-box,
+    tp-yt-paper-icon-button,
+    yt-icon-button,
+    ytmusic-cast-button,
+    ytmusic-settings-button,
+    yt-img-shadow,
+    [role='button'],
+    .search-container,
+    .left-content > *
+  ) {
+  -webkit-app-region: no-drag;
+}
+
+html[data-tempo-integrated-titlebar='true']
+  ytmusic-nav-bar
+  :is(.right-content, #right-content) {
+  padding-inline-end: 146px !important;
+}

@@ -276,6 +276,25 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
     broadcastState();
   };
 
+  const applyTitleBarOverlayForMode = (mode: 'spotify' | 'youtube-music') => {
+    if (!useInlineMenu || process.platform !== 'win32' || win.isDestroyed()) {
+      return;
+    }
+    try {
+      const height =
+        mode === 'spotify'
+          ? 64
+          : Math.max(32, Math.floor(68 * contents.getZoomFactor()));
+      win.setTitleBarOverlay({
+        color: '#00000000',
+        symbolColor: mode === 'spotify' ? '#e4e4e7' : '#ffffff',
+        height,
+      });
+    } catch {
+      // Ignore if titleBarOverlay is unavailable on this window/platform.
+    }
+  };
+
   const closeCurrentHost = () => {
     if (!spotify) return;
     try {
@@ -342,6 +361,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
         pauseYouTubeVideo();
       }
     } else if (inSpotifyMode && isBackdrop(currentUrl)) {
+      applyTitleBarOverlayForMode('spotify');
       broadcastState();
       reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: false });
       setTimeout(() => {
@@ -370,6 +390,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
     config.set('options.lastMode', 'youtube-music');
     syncWindowIconForMode(win, 'youtube-music');
     refreshTrayIcon();
+    applyTitleBarOverlayForMode('youtube-music');
     if (!config.get('options.customWindowTitle')) {
       win.setTitle('YouTube Music');
     }
@@ -412,6 +433,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
     config.set('options.lastMode', 'spotify');
     syncWindowIconForMode(win, 'spotify');
     refreshTrayIcon();
+    applyTitleBarOverlayForMode('spotify');
     if (!config.get('options.customWindowTitle')) {
       win.setTitle('Tempo Desktop · Spotify');
     }
@@ -443,9 +465,10 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
     });
 
     const handle = win.getNativeWindowHandle().readBigUInt64LE().toString();
-    const header = useInlineMenu
-      ? Math.floor(32 * contents.getZoomFactor())
-      : 0;
+    // Integrate Tempo's window controls directly into Spotify's 64px top nav bar
+    // (header = 0, integratedOverlay = 1) so no separate black strip sits above Spotify.
+    const header = 0;
+    const integratedOverlay = useInlineMenu ? '1' : '0';
 
     const hostArgs = [
       handle,
@@ -455,6 +478,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
       getSpotifyAdBlockEnabled() ? '1' : '0',
       getSpotifyHideUpgradeEnabled() ? '1' : '0',
       String(getSpotifyAdBlockSyncRev()),
+      integratedOverlay,
     ];
 
     const child = spawn(path.join(hostDir, 'SpotifyHost.exe'), hostArgs, {
