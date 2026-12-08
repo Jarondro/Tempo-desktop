@@ -583,23 +583,52 @@ function launchUpdateHelperAndQuit(
   fs.writeFileSync(jobPath, JSON.stringify(jobPayload, null, 2), 'utf8');
   fs.writeFileSync(scriptPath, scriptContent, 'ascii');
 
-  const child = spawn(
+  // Spawn Windows PowerShell via `cmd.exe /d /c start "" /b` with `cwd: runDir`:
+  // 1) Spawning `powershell.exe` directly with Node's `detached: true` sets
+  //    DETACHED_PROCESS (no console host), causing PowerShell 5.1 to abort
+  //    silently before executing line 1.
+  // 2) Setting `cwd: runDir` uses Win32 UTF-16LE lpCurrentDirectory so the
+  //    `-File .\\<scriptName>` argument stays pure ASCII (immune to Unicode,
+  //    spaces, `&`, `[` in user paths) AND never holds a handle inside Portable's
+  //    temporary extraction directory.
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const cmdExe = path.join(systemRoot, 'System32', 'cmd.exe');
+  const psExe = path.join(
+    systemRoot,
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
     'powershell.exe',
+  );
+
+  const child = spawn(
+    cmdExe,
     [
+      '/d',
+      '/c',
+      'start',
+      '""',
+      '/b',
+      psExe,
       '-NoProfile',
+      '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
       '-WindowStyle',
       'Hidden',
       '-File',
-      scriptPath,
+      `.\\${scriptName}`,
     ],
     {
+      cwd: runDir,
       detached: true,
       windowsHide: true,
       stdio: 'ignore',
     },
   );
+  child.on('error', (error) => {
+    console.error('Tempo Updater helper spawn failed:', error);
+  });
   child.unref();
 
   app.quit();
