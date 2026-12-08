@@ -338,7 +338,7 @@ internal sealed class NativeSpotifyController : IDisposable
                 if (isCancelled()) return false;
                 hwnd = FindMainSpotifyWindow(requireVisible: true);
                 if (hwnd != IntPtr.Zero) break;
-                await Task.Delay(25);
+                await Task.Delay(15);
             }
 
             if (hwnd == IntPtr.Zero && !isCancelled())

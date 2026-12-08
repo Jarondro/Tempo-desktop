@@ -781,7 +781,6 @@ internal sealed class SpotifyHost : Form
                 PerformLayout();
                 ShowWindow(Handle, SW_SHOWNA);
                 FitParent(raise: true);
-                nativeController.SyncLayout(nativeHost, CurrentDpi(), force: true);
                 if (GetForegroundWindow() == parent)
                 {
                     wasForeground = true;

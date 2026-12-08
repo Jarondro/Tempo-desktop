@@ -46,6 +46,7 @@ internal static class NativeSpotifyPatcher
     private const string ScriptEntryName = "tempo-native-ui.js";
     private const string MetaEntryName = "tempo-native-meta.txt";
     private const string SourceStampFileName = ".tempo-source-stamp";
+    private const string UiStampFileName = ".tempo-ui-stamp";
     private const string ScriptTag = "<script defer=\"defer\" src=\"/tempo-native-ui.js\"></script>";
     private const string PatchSchemaVersion = "v4-copy-isolated";
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -109,6 +110,7 @@ internal static class NativeSpotifyPatcher
             var runtimeAppsDir = Path.Combine(runtimeDir, "Apps");
             var runtimeSpaPath = Path.Combine(runtimeAppsDir, "xpui.spa");
             var stampPath = Path.Combine(runtimeDir, SourceStampFileName);
+            var uiStampPath = Path.Combine(runtimeDir, UiStampFileName);
 
             var sourceStamp = PatchSchemaVersion + "|" + ComputeSourceStamp(installedDir, installedSpotifyExePath, installedSpaPath);
             string existingStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath, Utf8NoBom).Trim() : string.Empty;
@@ -126,6 +128,7 @@ internal static class NativeSpotifyPatcher
                 }
                 SyncRuntimeCopy(installedDir, runtimeDir);
                 File.WriteAllText(stampPath, sourceStamp, Utf8NoBom);
+                try { if (File.Exists(uiStampPath)) File.Delete(uiStampPath); } catch { }
             }
 
             bool enhance = options != null && options.EnableEnhancements;
@@ -136,12 +139,37 @@ internal static class NativeSpotifyPatcher
                 if (needsCleanSpa && !IsExecutableRunning(runtimeExePath))
                 {
                     CopyStandaloneFile(installedSpaPath, runtimeSpaPath);
+                    try { if (File.Exists(uiStampPath)) File.Delete(uiStampPath); } catch { }
                 }
                 return File.Exists(runtimeExePath) ? runtimeExePath : installedSpotifyExePath;
             }
 
             var scriptSourcePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "spotify-native-ui.js");
             if (!File.Exists(scriptSourcePath)) return runtimeExePath;
+
+            // Fast O(1) warm-start check: skip reading/hashing script + opening 15 MB xpui.spa ZIP
+            // when neither Spotify source files nor Tempo UI script/options changed.
+            var scriptInfo = new FileInfo(scriptSourcePath);
+            var iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png");
+            string iconStamp = File.Exists(iconPath)
+                ? new FileInfo(iconPath).Length + ":" + new FileInfo(iconPath).LastWriteTimeUtc.Ticks
+                : "0:0";
+            var fastUiStamp =
+                sourceStamp + "|" +
+                scriptInfo.Length + ":" + scriptInfo.LastWriteTimeUtc.Ticks + "|" +
+                iconStamp + "|" +
+                (options.AdBlockEnabled ? "1" : "0") + "|" +
+                (options.HideUpgradeEnabled ? "1" : "0") + "|" +
+                (options.SyncRev ?? "0");
+
+            if (!needsRuntimeSync && File.Exists(runtimeSpaPath) && File.Exists(uiStampPath))
+            {
+                string cachedUiStamp = File.ReadAllText(uiStampPath, Utf8NoBom).Trim();
+                if (string.Equals(cachedUiStamp, fastUiStamp, StringComparison.Ordinal))
+                {
+                    return runtimeExePath;
+                }
+            }
 
             var scriptContent = BuildInjectedScript(scriptSourcePath, options);
             var desiredHash = ComputeSha256(sourceStamp + "\n" + scriptContent);
@@ -151,6 +179,7 @@ internal static class NativeSpotifyPatcher
                 TryReadInstalledHash(runtimeSpaPath, out installedRuntimeHash) &&
                 string.Equals(installedRuntimeHash, desiredHash, StringComparison.Ordinal))
             {
+                try { File.WriteAllText(uiStampPath, fastUiStamp, Utf8NoBom); } catch { }
                 return runtimeExePath;
             }
 
@@ -160,6 +189,7 @@ internal static class NativeSpotifyPatcher
             }
 
             BuildPatchedSpa(installedSpaPath, runtimeSpaPath, scriptContent, desiredHash);
+            try { File.WriteAllText(uiStampPath, fastUiStamp, Utf8NoBom); } catch { }
             return File.Exists(runtimeExePath) && File.Exists(runtimeSpaPath)
                 ? runtimeExePath
                 : installedSpotifyExePath;

@@ -1044,8 +1044,12 @@
     }
   }
 
+  const scriptBootAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let observedNpvScrollEl = null;
   let observedNpvScrollPanel = null;
+  let lastPanelKind = '';
+  let panelEnterPhase = 'a';
+  let panelEnterTimer = 0;
   const onNpvScroll = () => {
     if (!observedNpvScrollEl || !observedNpvScrollPanel) return;
     const scrolled = observedNpvScrollEl.scrollTop > 12 ? 'true' : 'false';
@@ -1079,14 +1083,42 @@
 
     if (!isQueuePanel && !isNpvPanel) {
       detachNpvScrollWatcher();
-      if (panel && panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
+      lastPanelKind = '';
+      window.clearTimeout(panelEnterTimer);
+      panelEnterTimer = 0;
+      if (panel) {
+        if (panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
+        if (panel.dataset.tempoPanelEnter) delete panel.dataset.tempoPanelEnter;
+      }
       if (queueAmbientWrap.isConnected) queueAmbientWrap.remove();
       return;
     }
 
     const panelKind = isQueuePanel ? 'queue' : 'npv';
+    const panelChanged = lastPanelKind !== panelKind;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const shouldAnimatePanel =
+      panelChanged &&
+      prefs.animEnabled &&
+      !REDUCED_MOTION.matches &&
+      (lastPanelKind !== '' || now - scriptBootAt > 900);
+    lastPanelKind = panelKind;
+
     if (panel.dataset.tempoPanel !== panelKind) {
       panel.dataset.tempoPanel = panelKind;
+    }
+
+    if (shouldAnimatePanel) {
+      panelEnterPhase = panelEnterPhase === 'a' ? 'b' : 'a';
+      const phase = panelEnterPhase;
+      panel.dataset.tempoPanelEnter = phase;
+      window.clearTimeout(panelEnterTimer);
+      panelEnterTimer = window.setTimeout(() => {
+        panelEnterTimer = 0;
+        if (panel.dataset.tempoPanelEnter === phase) {
+          delete panel.dataset.tempoPanelEnter;
+        }
+      }, 250);
     }
 
     if (queueAmbientWrap.parentElement !== panel) {
@@ -1153,8 +1185,14 @@
       }
     } else {
       detachNpvScrollWatcher();
+      lastPanelKind = '';
+      window.clearTimeout(panelEnterTimer);
+      panelEnterTimer = 0;
       const panel = document.querySelector('#Desktop_PanelContainer_Id');
-      if (panel && panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
+      if (panel) {
+        if (panel.dataset.tempoPanel) delete panel.dataset.tempoPanel;
+        if (panel.dataset.tempoPanelEnter) delete panel.dataset.tempoPanelEnter;
+      }
     }
   }
 
@@ -1277,6 +1315,7 @@
     playbackApi: null,
     lifecycleApi: null,
     nativeApi: null,
+    historyApi: null,
     productStateApi: null,
     esperantoTransport: null,
     adManagers: null,
@@ -1655,6 +1694,7 @@
       state.playbackApi &&
       state.lifecycleApi &&
       state.nativeApi &&
+      state.historyApi &&
       state.productStateApi &&
       state.esperantoTransport
     ) {
@@ -1669,6 +1709,7 @@
     const seen = new Set();
     let foundQuality = state.qualityApi;
     let foundPlatform = null;
+    let foundHistory = state.historyApi;
     let adApisDiscovered = false;
 
     while (cur && steps++ < 900) {
@@ -1680,6 +1721,14 @@
         }
         if (!foundPlatform && typeof val.getRegistry === 'function') {
           foundPlatform = val;
+        }
+        if (
+          !foundHistory &&
+          val.history &&
+          typeof val.history.listen === 'function' &&
+          val.history.location
+        ) {
+          foundHistory = val.history;
         }
         if (
           !state.adManagers &&
@@ -1731,6 +1780,11 @@
                 wireProductStateReenforcer(psApi);
                 adApisDiscovered = true;
               }
+            } else if (!foundHistory && name === 'Symbol(History)') {
+              const hist = reg.resolve(sym);
+              if (hist && typeof hist.listen === 'function') {
+                foundHistory = hist;
+              }
             } else if (!state.esperantoTransport && name === 'Symbol(EsperantoTransport)') {
               const transport = reg.resolve(sym);
               if (transport) {
@@ -1740,7 +1794,18 @@
             }
           }
         }
+        if (!foundHistory && typeof foundPlatform.getHistory === 'function') {
+          const hist = foundPlatform.getHistory();
+          if (hist && typeof hist.listen === 'function') {
+            foundHistory = hist;
+          }
+        }
       } catch {}
+    }
+
+    if (foundHistory && !state.historyApi) {
+      state.historyApi = foundHistory;
+      wireHistoryApi(foundHistory);
     }
 
     if (adApisDiscovered && prefs.adBlockEnabled) {
@@ -2534,6 +2599,13 @@
      Styles: Top-Bar Buttons, Settings Modal, Quality Pill & Animated Player Bar
      ========================================================================= */
   const cssText = `
+    /* Unified Motion Curves (GPU-composited exponential deceleration & restrained spring) */
+    :root {
+      --tempo-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --tempo-ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
+      --tempo-ease-smooth: cubic-bezier(0.25, 0.9, 0.3, 1);
+    }
+
     /* Tempo top-bar switcher & settings buttons inside Spotify header */
     :is(#tempo-youtube-music, #tempo-spotify-settings) {
       display: inline-grid;
@@ -2650,7 +2722,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 520ms var(--tempo-ease-out) 75ms;
       pointer-events: none;
     }
 
@@ -2711,13 +2783,28 @@
         0 4px 12px rgba(0, 0, 0, 0.34) !important;
     }
 
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="user-widget-link"]:active {
+      transform: scale(0.95) !important;
+      transition-duration: 85ms !important;
+    }
+
     html:not([data-tempo-anim="off"]) #global-nav-bar :is(
       [data-testid="whats-new-feed-button"],
       [data-testid="friend-activity-button"],
       [data-testid="top-bar-back-button"],
       [data-testid="top-bar-forward-button"]
     ) {
-      transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease !important;
+      transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease, transform 160ms var(--tempo-ease-out) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar :is(
+      [data-testid="whats-new-feed-button"],
+      [data-testid="friend-activity-button"],
+      [data-testid="top-bar-back-button"],
+      [data-testid="top-bar-forward-button"]
+    ):not(:disabled):active {
+      transform: scale(0.92) !important;
+      transition-duration: 75ms !important;
     }
 
     html:not([data-tempo-anim="off"]) #global-nav-bar :is(
@@ -2869,6 +2956,13 @@
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.06),
         0 20px 52px rgba(0, 0, 0, 0.72) !important;
+      transform-origin: top center;
+      animation: tempo-sp-dropdown-in 180ms var(--tempo-ease-out) both;
+    }
+
+    @keyframes tempo-sp-dropdown-in {
+      0% { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.988); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
 
     html:not([data-tempo-anim="off"]) :is(
@@ -2883,10 +2977,12 @@
     /* Refined Modern Queue Sidebar (Fronta / Nedávno přehrávané)
        (Deep obsidian panel with quiet top album-color ambient wash,
        harmonized active tab indicator, editorial section headers,
-       subtle Now Playing spotlight card, airy upcoming track rows — zero AI neon) */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) {
+       subtle Now Playing spotlight card, airy upcoming track rows — zero AI neon;
+       keyed via [data-tempo-panel="queue"] to avoid expensive subtree :has() recalcs) */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] {
       position: relative !important;
       isolation: isolate;
+      contain: layout style;
       overflow: hidden !important;
       border-radius: 12px !important;
       background-color: #0d0d10 !important;
@@ -2931,7 +3027,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 520ms var(--tempo-ease-out) 45ms;
       pointer-events: none;
     }
 
@@ -2940,14 +3036,46 @@
     }
 
     /* Let ambient wash breathe cleanly behind the Queue header and scroll area */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient),
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient) > div:first-child {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] > div:not(.tempo-sp-queue-ambient),
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
       background-color: transparent !important;
       background-image: none !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) > div:not(.tempo-sp-queue-ambient) > div:first-child {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
       border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* Smooth GPU-composited entrance when opening or switching right sidebar (Queue <-> NPV) */
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="a"] > div:not(.tempo-sp-queue-ambient) {
+      animation: tempo-sp-panel-in-a 220ms var(--tempo-ease-out) both;
+    }
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="b"] > div:not(.tempo-sp-queue-ambient) {
+      animation: tempo-sp-panel-in-b 220ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-panel-in-a {
+      0% { opacity: 0.45; transform: translate3d(10px, 0, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes tempo-sp-panel-in-b {
+      0% { opacity: 0.45; transform: translate3d(10px, 0, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    /* Directional tab-panel choreography inside Queue (Fronta <- / -> Nedávno přehrávané) */
+    html:not([data-tempo-anim="off"]) #queue-panel {
+      animation: tempo-sp-tab-from-left 200ms var(--tempo-ease-out) both;
+    }
+    html:not([data-tempo-anim="off"]) #history-panel {
+      animation: tempo-sp-tab-from-right 200ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-tab-from-left {
+      0% { opacity: 0.52; transform: translate3d(-8px, 0, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes tempo-sp-tab-from-right {
+      0% { opacity: 0.52; transform: translate3d(8px, 0, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
     /* Tabs (Fronta / Nedávno přehrávané) + Close button */
@@ -2971,14 +3099,20 @@
       background-color: var(--tempo-sp-accent) !important;
       border-radius: 9999px !important;
       height: 2px !important;
+      transform-origin: center;
+      animation: tempo-sp-tab-bar-in 210ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-tab-bar-in {
+      0% { opacity: 0.4; transform: scaleX(0.45); }
+      100% { opacity: 1; transform: scaleX(1); }
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) [data-testid="PanelHeader_CloseButton"] {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] [data-testid="PanelHeader_CloseButton"] {
       color: rgba(255, 255, 255, 0.56) !important;
       transition: background-color 150ms ease, color 150ms ease, transform 160ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:has(#queue-tab) [data-testid="PanelHeader_CloseButton"]:hover {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="queue"] [data-testid="PanelHeader_CloseButton"]:hover {
       background-color: rgba(255, 255, 255, 0.085) !important;
       color: #ffffff !important;
     }
@@ -3002,13 +3136,17 @@
       color: rgba(255, 255, 255, 0.72) !important;
       font-size: 11.5px !important;
       font-weight: 550 !important;
-      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease !important;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 140ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button:hover {
       background-color: rgba(255, 255, 255, 0.1) !important;
       border-color: rgba(255, 255, 255, 0.16) !important;
       color: #ffffff !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button:active {
+      transform: scale(0.96);
     }
 
     /* Hero Now-Playing card (first section inside #queue-panel) */
@@ -3031,7 +3169,7 @@
         inset 0 0 0 1px rgba(255, 255, 255, 0.08),
         inset 0 1px 0 rgba(255, 255, 255, 0.095),
         0 6px 18px rgba(0, 0, 0, 0.30) !important;
-      transition: background-color 160ms ease, box-shadow 180ms ease !important;
+      transition: background-color 160ms ease, box-shadow 180ms ease, transform 160ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [data-encore-id="listRow"]:hover {
@@ -3042,6 +3180,21 @@
         0 8px 22px rgba(0, 0, 0, 0.36) !important;
     }
 
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [data-encore-id="listRow"][data-tempo-q-pulse="a"] {
+      animation: tempo-sp-q-hero-a 260ms var(--tempo-ease-out) both;
+    }
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [data-encore-id="listRow"][data-tempo-q-pulse="b"] {
+      animation: tempo-sp-q-hero-b 260ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-q-hero-a {
+      0% { opacity: 0.65; transform: translate3d(0, 4px, 0) scale(0.99); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+    @keyframes tempo-sp-q-hero-b {
+      0% { opacity: 0.65; transform: translate3d(0, 4px, 0) scale(0.99); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+
     html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [id^="listrow-title-"],
     html:not([data-tempo-anim="off"]) #queue-panel > div > div:first-child [id^="listrow-title-"] * {
       color: var(--tempo-sp-accent) !important;
@@ -3049,17 +3202,23 @@
       letter-spacing: -0.01em;
     }
 
-    /* Upcoming & Recently Played rows — calm, airy, borderless until hovered */
+    /* Upcoming & Recently Played rows — calm, airy, tactile press */
     html:not([data-tempo-anim="off"]) #queue-panel > div > div:not(:first-child) [data-encore-id="listRow"],
     html:not([data-tempo-anim="off"]) #history-panel [data-encore-id="listRow"] {
       border-radius: 10px !important;
-      transition: background-color 150ms ease, box-shadow 160ms ease !important;
+      transition: background-color 140ms ease, box-shadow 150ms ease, transform 140ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #queue-panel > div > div:not(:first-child) [data-encore-id="listRow"]:hover,
     html:not([data-tempo-anim="off"]) #history-panel [data-encore-id="listRow"]:hover {
       background-color: rgba(255, 255, 255, 0.052) !important;
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.048) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #queue-panel > div > div:not(:first-child) [data-encore-id="listRow"]:active,
+    html:not([data-tempo-anim="off"]) #history-panel [data-encore-id="listRow"]:active {
+      transform: scale(0.992);
+      transition-duration: 75ms !important;
     }
 
     /* Crisp artwork & hover-overlay rounding across Queue & History */
@@ -3075,7 +3234,7 @@
 
     html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] img {
       border-radius: 7px !important;
-      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+      transition: transform 180ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"]:hover img {
@@ -3090,27 +3249,28 @@
     }
 
     /* Thin refined scrollbar inside Queue & Now Playing View panels */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-vertical {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel] .os-scrollbar-vertical {
       width: 6px !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-handle {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel] .os-scrollbar-handle {
       background-color: rgba(255, 255, 255, 0.14) !important;
       border-radius: 9999px !important;
       transition: background-color 150ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id:is(:has(#queue-tab), [data-tempo-panel="npv"]) .os-scrollbar-handle:hover {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel] .os-scrollbar-handle:hover {
       background-color: rgba(255, 255, 255, 0.28) !important;
     }
 
     /* Refined Modern Now Playing View Sidebar (Zobrazení Právě hraje)
        (Matches Queue & Top/Bottom chrome: deep obsidian panel, quiet top
-       album-color ambient wash, frosted header on scroll, crisp 12px media
-       framing, smoked-glass info cards with seamless artist photo fade — zero AI neon) */
+       album-color ambient wash, GPU-composited frosted header veil on scroll,
+       crisp 12px media framing, smoked-glass info cards — zero AI neon) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] {
       position: relative !important;
       isolation: isolate;
+      contain: layout style;
       overflow: hidden !important;
       border-radius: 12px !important;
       background-color: #0d0d10 !important;
@@ -3125,17 +3285,28 @@
       background-image: none !important;
     }
 
-    /* Floating top header — crystal transparent at top, frosted obsidian veil on scroll */
+    /* Floating top header — crystal transparent at top, GPU-composited frosted veil on scroll
+       (animates ONLY opacity on ::before — zero backdrop-filter animation stutter!) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
+      isolation: isolate;
       background-color: transparent !important;
-      border-bottom: 1px solid transparent;
-      transition: background-color 200ms ease, border-color 200ms ease, backdrop-filter 200ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"][data-tempo-scrolled="true"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
-      background-color: rgba(13, 13, 16, 0.82) !important;
-      border-bottom-color: rgba(255, 255, 255, 0.065);
-      backdrop-filter: blur(18px) saturate(130%);
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background-color: rgba(13, 13, 16, 0.84);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+      backdrop-filter: blur(12px) saturate(125%);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms var(--tempo-ease-out);
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"][data-tempo-scrolled="true"] > div:not(.tempo-sp-queue-ambient) > div:first-child::before {
+      opacity: 1;
     }
 
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child a {
@@ -3347,6 +3518,7 @@
     html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id > nav > div {
       position: relative !important;
       isolation: isolate;
+      contain: layout style;
       overflow: hidden !important;
       border-radius: 12px !important;
       background-color: #0d0d10 !important;
@@ -3391,7 +3563,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 520ms var(--tempo-ease-out) 110ms;
       pointer-events: none;
     }
 
@@ -3512,15 +3684,20 @@
       color: #ffffff !important;
     }
 
-    /* Calm, airy library rows — borderless at rest, subtle obsidian surface on hover/selected */
+    /* Calm, airy library rows — borderless at rest, subtle obsidian surface + tactile press */
     html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] {
       border-radius: 10px !important;
-      transition: background-color 150ms ease, box-shadow 160ms ease !important;
+      transition: background-color 140ms ease, box-shadow 150ms ease, transform 140ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:hover {
       background-color: rgba(255, 255, 255, 0.052) !important;
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.048) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:active {
+      transform: scale(0.992);
+      transition-duration: 75ms !important;
     }
 
     html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:is([aria-selected="true"], [aria-current="page"], :has([aria-current="page"])) {
@@ -3581,6 +3758,38 @@
       background-color: rgba(255, 255, 255, 0.28) !important;
     }
 
+    /* Connected Main View Route Choreography & Tactile Home/Shelf Cards
+       (Snappy 200ms GPU-composited arrival starting from 0.62 opacity so navigation
+       feels faster and more responsive than an abrupt hard cut) */
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="a"] {
+      animation: tempo-sp-view-in-a 210ms var(--tempo-ease-out) both;
+    }
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="b"] {
+      animation: tempo-sp-view-in-b 210ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-view-in-a {
+      0% { opacity: 0.62; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 6px), 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes tempo-sp-view-in-b {
+      0% { opacity: 0.62; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 6px), 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"] {
+      transition: background-color 160ms ease, transform 170ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:active {
+      transform: scale(0.986);
+      transition-duration: 75ms !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"] img[data-testid="card-image"] {
+      transition: transform 240ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover img[data-testid="card-image"] {
+      transform: scale(1.03);
+    }
+
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
     #tempo-spotify-dialog {
       position: fixed;
@@ -3599,6 +3808,13 @@
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
       font: 13.5px/1.42 "Segoe UI", system-ui, sans-serif;
       overflow: auto;
+    }
+    #tempo-spotify-dialog[open] {
+      animation: tempo-sp-dialog-in 210ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-dialog-in {
+      0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
     #tempo-spotify-dialog::backdrop {
       background: rgba(0, 0, 0, 0.68);
@@ -3877,7 +4093,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 520ms var(--tempo-ease-out);
       pointer-events: none;
     }
 
@@ -4326,14 +4542,27 @@
         0 8px 22px rgba(0, 0, 0, 0.56);
     }
 
-    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] img {
-      animation: tempo-sp-art-in 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="a"] img {
+      animation: tempo-sp-art-in-a 280ms var(--tempo-ease-out) both;
+    }
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="b"] img {
+      animation: tempo-sp-art-in-b 280ms var(--tempo-ease-out) both;
     }
 
-    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="context-item-info-title"],
-    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="context-item-info-subtitles"],
-    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter] [data-testid="now-playing-widget-v2-byline"] {
-      animation: tempo-sp-text-in 300ms cubic-bezier(0.22, 1, 0.36, 1);
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="a"] [data-testid="context-item-info-title"] {
+      animation: tempo-sp-text-in-a 260ms var(--tempo-ease-out) 32ms both;
+    }
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="b"] [data-testid="context-item-info-title"] {
+      animation: tempo-sp-text-in-b 260ms var(--tempo-ease-out) 32ms both;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="a"] [data-testid="context-item-info-subtitles"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="a"] [data-testid="now-playing-widget-v2-byline"] {
+      animation: tempo-sp-sub-in-a 250ms var(--tempo-ease-out) 62ms both;
+    }
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="b"] [data-testid="context-item-info-subtitles"],
+    html:not([data-tempo-anim="off"]) [data-testid="now-playing-bar"] [data-tempo-track-enter="b"] [data-testid="now-playing-widget-v2-byline"] {
+      animation: tempo-sp-sub-in-b 250ms var(--tempo-ease-out) 62ms both;
     }
 
     .tempo-sp-tooltip {
@@ -4398,8 +4627,12 @@
     @keyframes tempo-sp-repeat-spin { 0% { transform: rotate(0deg) scale(0.94); } 55% { transform: rotate(210deg) scale(1.1); } 100% { transform: rotate(360deg) scale(1); } }
     @keyframes tempo-sp-like-pop { 0% { transform: scale(0.88); } 45% { transform: scale(1.24); } 75% { transform: scale(0.94); } 100% { transform: scale(1); } }
     @keyframes tempo-sp-vol-pop { 0% { transform: scale(0.9); } 45% { transform: scale(1.16); } 100% { transform: scale(1); } }
-    @keyframes tempo-sp-art-in { 0% { opacity: 0.55; transform: scale(0.92); } 100% { opacity: 1; transform: scale(1); } }
-    @keyframes tempo-sp-text-in { 0% { opacity: 0; transform: translateY(5px); } 100% { opacity: 1; transform: none; } }
+    @keyframes tempo-sp-art-in-a { 0% { opacity: 0.45; transform: translate3d(calc(var(--tempo-track-dir, 1) * 10px), 0, 0) scale(0.94); } 100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+    @keyframes tempo-sp-art-in-b { 0% { opacity: 0.45; transform: translate3d(calc(var(--tempo-track-dir, 1) * 10px), 0, 0) scale(0.94); } 100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); } }
+    @keyframes tempo-sp-text-in-a { 0% { opacity: 0; transform: translate3d(calc(var(--tempo-track-dir, 1) * 12px), 0, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } }
+    @keyframes tempo-sp-text-in-b { 0% { opacity: 0; transform: translate3d(calc(var(--tempo-track-dir, 1) * 12px), 0, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } }
+    @keyframes tempo-sp-sub-in-a { 0% { opacity: 0; transform: translate3d(calc(var(--tempo-track-dir, 1) * 10px), 0, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } }
+    @keyframes tempo-sp-sub-in-b { 0% { opacity: 0; transform: translate3d(calc(var(--tempo-track-dir, 1) * 10px), 0, 0); } 100% { opacity: 1; transform: translate3d(0, 0, 0); } }
 
     /* Audio Quality Pill + Dark Obsidian Ambient Popover */
     .tempo-sp-quality-btn {
@@ -4486,7 +4719,7 @@
         radial-gradient(ellipse 80% 42% at 18% 0%, rgba(var(--tempo-sp-ambient-1-rgb), 0.18) 0%, transparent 72%),
         rgba(14, 14, 18, 0.96);
       box-shadow: 0 20px 48px rgba(0, 0, 0, 0.68);
-      backdrop-filter: blur(24px) saturate(135%);
+      backdrop-filter: blur(12px) saturate(125%);
       color: #f5f5f7;
       font-family: "Segoe UI", system-ui, sans-serif;
       box-sizing: border-box;
@@ -4586,6 +4819,16 @@
 
     @media (prefers-reduced-motion: reduce) {
       [data-testid="now-playing-bar"] *,
+      #Desktop_PanelContainer_Id[data-tempo-panel],
+      #Desktop_PanelContainer_Id[data-tempo-panel] *,
+      #queue-panel,
+      #history-panel,
+      main,
+      #search-dropdown,
+      [data-testid="search-dropdown"],
+      #recent-searches-dropdown,
+      [data-testid="recent-searches-dropdown"],
+      #tempo-spotify-dialog,
       .tempo-sp-ambient-layer,
       .tempo-sp-nav-ambient-layer,
       .tempo-sp-queue-ambient-layer,
@@ -4752,19 +4995,42 @@
     }, durationMs);
   }
 
+  let pendingTrackDir = 1;
+  let pendingTrackDirAt = 0;
+  let pendingNavDir = 0; // -1 = back, 1 = forward, 0 = vertical/standard
+  let pendingNavDirAt = 0;
+
   document.addEventListener(
     'click',
     (event) => {
       if (!prefs.animEnabled || REDUCED_MOTION.matches) return;
       const target = event.target instanceof Element ? event.target : null;
-      const btn = target && target.closest('[data-testid="now-playing-bar"] button');
+      if (!target) return;
+
+      const navBtn = target.closest(
+        '#global-nav-bar [data-testid="top-bar-back-button"], #global-nav-bar [data-testid="top-bar-forward-button"]',
+      );
+      if (navBtn && !navBtn.hasAttribute('disabled')) {
+        const navId = navBtn.getAttribute('data-testid') || '';
+        pendingNavDir = navId === 'top-bar-back-button' ? -1 : 1;
+        pendingNavDirAt = performance.now();
+        return;
+      }
+
+      const btn = target.closest('[data-testid="now-playing-bar"] button');
       if (!btn || btn.classList.contains('tempo-sp-quality-btn')) return;
 
       const testId = btn.getAttribute('data-testid') || '';
       if (testId === 'control-button-playpause') triggerAnim(btn, 'play', 500);
-      else if (testId === 'control-button-skip-back') triggerAnim(btn, 'prev', 320);
-      else if (testId === 'control-button-skip-forward') triggerAnim(btn, 'next', 320);
-      else if (testId === 'control-button-shuffle') triggerAnim(btn, 'shuffle', 380);
+      else if (testId === 'control-button-skip-back') {
+        pendingTrackDir = -1;
+        pendingTrackDirAt = performance.now();
+        triggerAnim(btn, 'prev', 320);
+      } else if (testId === 'control-button-skip-forward') {
+        pendingTrackDir = 1;
+        pendingTrackDirAt = performance.now();
+        triggerAnim(btn, 'next', 320);
+      } else if (testId === 'control-button-shuffle') triggerAnim(btn, 'shuffle', 380);
       else if (testId === 'control-button-repeat') triggerAnim(btn, 'repeat', 440);
       else if (testId === 'add-button') triggerAnim(btn, 'like', 400);
       else if (testId === 'volume-bar-toggle-mute-button') triggerAnim(btn, 'vol', 300);
@@ -5205,7 +5471,22 @@
   );
 
   let lastTrackSignature = '';
+  let trackEnterPhase = 'a';
   let trackEnterTimer = 0;
+  let queuePulseTimer = 0;
+
+  function pulseQueueHeroCard(phase) {
+    const heroRow = document.querySelector('#queue-panel > div > div:first-child [data-encore-id="listRow"]');
+    if (!heroRow) return;
+    heroRow.dataset.tempoQPulse = phase;
+    window.clearTimeout(queuePulseTimer);
+    queuePulseTimer = window.setTimeout(() => {
+      queuePulseTimer = 0;
+      if (heroRow.dataset.tempoQPulse === phase) {
+        delete heroRow.dataset.tempoQPulse;
+      }
+    }, 300);
+  }
 
   function checkTrackTransition(bar) {
     if (!bar) return;
@@ -5219,18 +5500,131 @@
     if (!sig || sig === '|') return;
     if (sig !== lastTrackSignature) {
       if (lastTrackSignature && prefs.animEnabled && !REDUCED_MOTION.matches) {
-        widget.removeAttribute('data-tempo-track-enter');
-        void widget.offsetWidth;
-        widget.setAttribute('data-tempo-track-enter', 'true');
+        const now = performance.now();
+        const dir = now - pendingTrackDirAt < 2500 ? pendingTrackDir : 1;
+        pendingTrackDir = 1;
+        pendingTrackDirAt = 0;
+
+        trackEnterPhase = trackEnterPhase === 'a' ? 'b' : 'a';
+        const phase = trackEnterPhase;
+        widget.style.setProperty('--tempo-track-dir', String(dir));
+        widget.dataset.tempoTrackEnter = phase;
         window.clearTimeout(trackEnterTimer);
         trackEnterTimer = window.setTimeout(() => {
-          widget.removeAttribute('data-tempo-track-enter');
-        }, 420);
+          trackEnterTimer = 0;
+          if (widget.dataset.tempoTrackEnter === phase) {
+            delete widget.dataset.tempoTrackEnter;
+          }
+        }, 360);
+
+        pulseQueueHeroCard(phase);
       }
       lastTrackSignature = sig;
       if (prefs.animEnabled) sampleSpotifyArtwork(bar, false);
     }
   }
+
+  /* =========================================================================
+     Connected Main-View Route Choreography (Spotify History API + Browser Hook)
+     ========================================================================= */
+  let lastRoutePath = location.pathname || '/';
+  let viewEnterPhase = 'a';
+  let viewEnterTimer = 0;
+  let routeFrame = 0;
+
+  function handleRouteChange(explicitPath, action) {
+    const nextPath =
+      typeof explicitPath === 'string' && explicitPath
+        ? explicitPath
+        : (state.historyApi &&
+            state.historyApi.location &&
+            state.historyApi.location.pathname) ||
+          location.pathname ||
+          '/';
+    if (nextPath === lastRoutePath) return;
+    const prevPath = lastRoutePath;
+    lastRoutePath = nextPath;
+
+    // Avoid pulsing the view on every keystroke while typing inside /search/*
+    if (prevPath.startsWith('/search') && nextPath.startsWith('/search')) {
+      return;
+    }
+    if (!prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) return;
+
+    const now = performance.now();
+    let navDir = now - pendingNavDirAt < 1200 ? pendingNavDir : 0;
+    if (navDir === 0 && action === 'POP') {
+      navDir = -1;
+    }
+    pendingNavDir = 0;
+    pendingNavDirAt = 0;
+
+    if (routeFrame) cancelAnimationFrame(routeFrame);
+    routeFrame = requestAnimationFrame(() => {
+      routeFrame = 0;
+      const mainEl = document.querySelector('main');
+      if (!mainEl) return;
+      viewEnterPhase = viewEnterPhase === 'a' ? 'b' : 'a';
+      const phase = viewEnterPhase;
+      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 10}px`);
+      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '6px' : '0px');
+      mainEl.dataset.tempoViewEnter = phase;
+      window.clearTimeout(viewEnterTimer);
+      viewEnterTimer = window.setTimeout(() => {
+        viewEnterTimer = 0;
+        if (mainEl.dataset.tempoViewEnter === phase) {
+          delete mainEl.dataset.tempoViewEnter;
+        }
+      }, 240);
+    });
+  }
+
+  function wireHistoryApi(hist) {
+    if (!hist || typeof hist.listen !== 'function') return;
+    try {
+      const initialPath = hist.location && hist.location.pathname;
+      if (typeof initialPath === 'string' && initialPath) {
+        lastRoutePath = initialPath;
+      }
+      hist.listen((updateOrLoc, actionArg) => {
+        const loc =
+          updateOrLoc && updateOrLoc.location && typeof updateOrLoc.location === 'object'
+            ? updateOrLoc.location
+            : updateOrLoc;
+        const nextPath = loc && typeof loc.pathname === 'string' ? loc.pathname : '';
+        const action =
+          typeof actionArg === 'string'
+            ? actionArg
+            : updateOrLoc && typeof updateOrLoc.action === 'string'
+              ? updateOrLoc.action
+              : '';
+        if (nextPath) handleRouteChange(nextPath, action);
+      });
+    } catch {}
+  }
+
+  function installRouteMotionHooks() {
+    try {
+      const origPush = history.pushState;
+      const origReplace = history.replaceState;
+      if (typeof origPush === 'function') {
+        history.pushState = function (...args) {
+          const ret = origPush.apply(this, args);
+          handleRouteChange(location.pathname, 'PUSH');
+          return ret;
+        };
+      }
+      if (typeof origReplace === 'function') {
+        history.replaceState = function (...args) {
+          const ret = origReplace.apply(this, args);
+          handleRouteChange(location.pathname, 'REPLACE');
+          return ret;
+        };
+      }
+      window.addEventListener('popstate', () => handleRouteChange(location.pathname, 'POP'));
+    } catch {}
+  }
+  installRouteMotionHooks();
 
   /* =========================================================================
      Lightweight Mount Loop & Narrowed DOM Observation
@@ -5441,24 +5835,26 @@
     }
     syncDom();
     let retries = 0;
-    const retryTimer = window.setInterval(() => {
-      retries++;
-      syncDom();
-      if (
-        state.qualityApi &&
-        state.playerApi &&
-        state.playbackApi &&
-        state.lifecycleApi &&
-        state.productStateApi &&
-        state.esperantoTransport &&
-        qualityBtn.isConnected &&
-        !ytmButton.hasAttribute('data-floating')
-      ) {
-        window.clearInterval(retryTimer);
-      } else if (retries >= 35) {
-        window.clearInterval(retryTimer);
-      }
-    }, 300);
+    const scheduleNextRetry = () => {
+      const delayMs = retries < 12 ? 80 : 240;
+      window.setTimeout(() => {
+        retries++;
+        syncDom();
+        const ready =
+          state.qualityApi &&
+          state.playerApi &&
+          state.playbackApi &&
+          state.lifecycleApi &&
+          state.productStateApi &&
+          state.esperantoTransport &&
+          qualityBtn.isConnected &&
+          !ytmButton.hasAttribute('data-floating');
+        if (!ready && retries < 42) {
+          scheduleNextRetry();
+        }
+      }, delayMs);
+    };
+    scheduleNextRetry();
   }
 
   document.addEventListener('visibilitychange', () => {
