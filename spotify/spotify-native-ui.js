@@ -715,6 +715,17 @@
   ambientLayerB.dataset.active = 'false';
   ambientWrap.append(ambientLayerA, ambientLayerB);
 
+  const navAmbientWrap = document.createElement('div');
+  navAmbientWrap.className = 'tempo-sp-nav-ambient';
+  navAmbientWrap.setAttribute('aria-hidden', 'true');
+  const navAmbientLayerA = document.createElement('div');
+  navAmbientLayerA.className = 'tempo-sp-nav-ambient-layer';
+  navAmbientLayerA.dataset.active = 'true';
+  const navAmbientLayerB = document.createElement('div');
+  navAmbientLayerB.className = 'tempo-sp-nav-ambient-layer';
+  navAmbientLayerB.dataset.active = 'false';
+  navAmbientWrap.append(navAmbientLayerA, navAmbientLayerB);
+
   const ambientState = {
     canvas: null,
     ctx: null,
@@ -753,6 +764,21 @@
     );
   }
 
+  function buildNavAmbientGradient(palette) {
+    const c1 = palette.ambient1Rgb;
+    const c2 = palette.ambient2Rgb;
+    const centerOp = palette.isNeutral ? 0.10 : 0.19;
+    const centerMid = palette.isNeutral ? 0.04 : 0.075;
+    const leftOp = palette.isNeutral ? 0.065 : 0.125;
+    const rightOp = palette.isNeutral ? 0.055 : 0.10;
+    return (
+      'linear-gradient(180deg, rgba(7, 7, 9, 0.58) 0%, rgba(7, 7, 9, 0.06) 32%, transparent 64%, rgba(0, 0, 0, 0.52) 100%), ' +
+      `radial-gradient(ellipse 46% 180% at 50% 54%, rgba(${c1}, ${centerOp}) 0%, rgba(${c1}, ${centerMid}) 50%, transparent 78%), ` +
+      `radial-gradient(ellipse 30% 160% at 15% 54%, rgba(${c2}, ${leftOp}) 0%, transparent 74%), ` +
+      `radial-gradient(ellipse 26% 150% at 86% 54%, rgba(${c2}, ${rightOp}) 0%, transparent 72%)`
+    );
+  }
+
   function applySpotifyPalette(palette) {
     const pal = palette || DEFAULT_NEUTRAL_PALETTE;
     const key = `${pal.accent}|${pal.ambient1Rgb}|${pal.ambient2Rgb}`;
@@ -770,15 +796,21 @@
     ambientState.lastPaletteKey = key;
 
     const nextBg = buildAmbientLayerGradient(pal);
+    const nextNavBg = buildNavAmbientGradient(pal);
     const nextIdx = ambientState.activeLayerIndex === 0 ? 1 : 0;
     const incoming = nextIdx === 0 ? ambientLayerA : ambientLayerB;
     const outgoing = nextIdx === 0 ? ambientLayerB : ambientLayerA;
+    const navIncoming = nextIdx === 0 ? navAmbientLayerA : navAmbientLayerB;
+    const navOutgoing = nextIdx === 0 ? navAmbientLayerB : navAmbientLayerA;
 
     incoming.style.backgroundImage = nextBg;
+    navIncoming.style.backgroundImage = nextNavBg;
     // Commit paint before crossfade when supported
     requestAnimationFrame(() => {
       incoming.dataset.active = 'true';
       outgoing.dataset.active = 'false';
+      navIncoming.dataset.active = 'true';
+      navOutgoing.dataset.active = 'false';
       ambientState.activeLayerIndex = nextIdx;
     });
   }
@@ -937,9 +969,25 @@
     }
   }
 
+  function ensureNavAmbientMounted() {
+    const nav = document.querySelector('#global-nav-bar');
+    if (!nav) {
+      if (navAmbientWrap.isConnected) navAmbientWrap.remove();
+      return;
+    }
+    if (navAmbientWrap.parentElement !== nav) {
+      nav.prepend(navAmbientWrap);
+    }
+    if (!ambientState.lastPaletteKey && !navAmbientLayerA.style.backgroundImage) {
+      navAmbientLayerA.style.backgroundImage = buildNavAmbientGradient(DEFAULT_NEUTRAL_PALETTE);
+    }
+  }
+
   function syncAmbientState() {
     ambientWrap.hidden = !prefs.animEnabled;
+    navAmbientWrap.hidden = !prefs.animEnabled;
     if (prefs.animEnabled) {
+      ensureNavAmbientMounted();
       const bar = document.querySelector('[data-testid="now-playing-bar"]');
       if (bar) {
         ensureAmbientMounted(bar);
@@ -2336,51 +2384,324 @@
       padding: 0;
       border: 0;
       border-radius: 50%;
-      background: #1f1f1f;
+      background: rgba(255, 255, 255, 0.055);
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.075),
+        inset 0 1px 0 rgba(255, 255, 255, 0.05);
       cursor: pointer;
       -webkit-app-region: no-drag;
       transition:
-        background-color 170ms ease,
-        transform 230ms cubic-bezier(0.34, 1.56, 0.64, 1),
+        background-color 160ms ease,
+        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
         box-shadow 180ms ease;
     }
     :is(#tempo-youtube-music, #tempo-spotify-settings):hover {
-      background: #2f2f2f;
-      transform: scale(1.07);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.44);
+      background: rgba(255, 255, 255, 0.105);
+      transform: scale(1.035);
+      box-shadow:
+        inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.24),
+        inset 0 1px 0 rgba(255, 255, 255, 0.085),
+        0 4px 14px rgba(0, 0, 0, 0.36);
     }
     :is(#tempo-youtube-music, #tempo-spotify-settings):active {
-      transform: scale(0.93);
+      transform: scale(0.95);
       transition-duration: 85ms;
     }
     :is(#tempo-youtube-music, #tempo-spotify-settings):focus-visible,
     #tempo-spotify-dialog :focus-visible {
-      outline: 2px solid #1ed760;
+      outline: 2px solid var(--tempo-sp-accent);
       outline-offset: 2px;
     }
     #tempo-youtube-music img {
       width: 24px;
       height: 24px;
       display: block;
-      transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }
-    #tempo-youtube-music:hover img { transform: scale(1.06); }
+    #tempo-youtube-music:hover img { transform: scale(1.04); }
     #tempo-spotify-settings svg {
-      width: 22px;
-      height: 22px;
+      width: 21px;
+      height: 21px;
       fill: none;
-      stroke: #ececef;
+      stroke: rgba(244, 244, 246, 0.86);
       stroke-width: 1.75;
       stroke-linejoin: round;
-      transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+      transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), stroke 160ms ease;
     }
-    #tempo-spotify-settings:hover svg { transform: rotate(45deg); }
+    #tempo-spotify-settings { margin-inline-end: 0; }
+    #tempo-spotify-settings:hover svg { transform: rotate(45deg); stroke: #ffffff; }
     :is(#tempo-youtube-music, #tempo-spotify-settings)[data-floating] {
       position: fixed;
       inset: 10px auto auto 72px;
       z-index: 10000;
     }
     #tempo-spotify-settings[data-floating] { inset-inline-start: 124px; }
+
+    /* Subtle Ambient Top Navigation Bar & Refined Search Pill
+       (Matches Tempo's restrained obsidian aesthetic — soft album-tinted wash,
+       machined hairline borders, optically aligned 44px controls, zero loud neon) */
+    html:not([data-tempo-anim="off"]) #global-nav-bar {
+      position: relative !important;
+      isolation: isolate;
+      overflow: visible !important;
+      background-color: #070709 !important;
+      background-image: none !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar > :not(.tempo-sp-nav-ambient) {
+      position: relative;
+      z-index: 1;
+    }
+
+    .tempo-sp-nav-ambient {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      overflow: hidden;
+      pointer-events: none;
+      contain: strict;
+    }
+
+    html[data-tempo-anim="off"] .tempo-sp-nav-ambient,
+    .tempo-sp-nav-ambient[hidden] {
+      display: none !important;
+    }
+
+    /* Ultra-faint hairline separating top chrome from content cards */
+    .tempo-sp-nav-ambient::after {
+      content: '';
+      position: absolute;
+      inset: auto 0 0 0;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        transparent 6%,
+        rgba(255, 255, 255, 0.035) 26%,
+        rgba(var(--tempo-sp-ambient-1-rgb), 0.11) 50%,
+        rgba(255, 255, 255, 0.035) 74%,
+        transparent 94%
+      );
+      pointer-events: none;
+    }
+
+    .tempo-sp-nav-ambient-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transform: translateZ(0);
+      will-change: opacity;
+      transition: opacity 760ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+
+    .tempo-sp-nav-ambient-layer[data-active="true"] {
+      opacity: 1;
+    }
+
+    /* Harmonize Home & Profile circular buttons with YTM/Settings (44px smoked obsidian) */
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="home-button"] {
+      width: 44px !important;
+      height: 44px !important;
+      min-inline-size: 44px !important;
+      min-block-size: 44px !important;
+      background-color: rgba(255, 255, 255, 0.055) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.075),
+        inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+      transition:
+        background-color 160ms ease,
+        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="home-button"]:hover {
+      background-color: rgba(255, 255, 255, 0.105) !important;
+      transform: scale(1.035) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.24),
+        inset 0 1px 0 rgba(255, 255, 255, 0.085),
+        0 4px 14px rgba(0, 0, 0, 0.36) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="home-button"]:active {
+      transform: scale(0.95) !important;
+      transition-duration: 85ms !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="user-widget-link"] {
+      width: 44px !important;
+      height: 44px !important;
+      min-inline-size: 44px !important;
+      min-block-size: 44px !important;
+      background-color: rgba(255, 255, 255, 0.055) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+      transition:
+        background-color 160ms ease,
+        transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="user-widget-link"]:hover {
+      background-color: rgba(255, 255, 255, 0.105) !important;
+      transform: scale(1.035) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.24),
+        0 4px 12px rgba(0, 0, 0, 0.34) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar :is(
+      [data-testid="whats-new-feed-button"],
+      [data-testid="friend-activity-button"],
+      [data-testid="top-bar-back-button"],
+      [data-testid="top-bar-forward-button"]
+    ) {
+      transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar :is(
+      [data-testid="whats-new-feed-button"],
+      [data-testid="friend-activity-button"]
+    ):hover {
+      background-color: rgba(255, 255, 255, 0.075) !important;
+      color: #ffffff !important;
+    }
+
+    /* Refined Modern Search Pill (Smoked Obsidian + Subtle Directional Ambient Kiss) */
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] {
+      align-items: center;
+      min-block-size: 44px;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] [data-testid="search-input"] {
+      height: 44px !important;
+      min-block-size: 44px !important;
+      border: 0 !important;
+      border-radius: 9999px !important;
+      background-color: rgba(16, 16, 20, 0.64) !important;
+      background-image:
+        radial-gradient(
+          ellipse 46% 145% at 7% 50%,
+          rgba(var(--tempo-sp-accent-rgb), 0.115) 0%,
+          transparent 72%
+        ),
+        linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.045) 0%,
+          rgba(255, 255, 255, 0.015) 100%
+        ) !important;
+      color: #f4f4f6 !important;
+      caret-color: var(--tempo-sp-accent) !important;
+      font-size: 13.5px !important;
+      font-weight: 450 !important;
+      letter-spacing: -0.006em;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.095),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06),
+        0 2px 10px rgba(0, 0, 0, 0.28) !important;
+      outline: none !important;
+      transition:
+        background-color 180ms ease,
+        box-shadow 190ms ease,
+        color 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] [data-testid="search-input"]::placeholder {
+      color: rgba(255, 255, 255, 0.46) !important;
+      opacity: 1;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"]:hover [data-testid="search-input"] {
+      background-color: rgba(21, 21, 26, 0.76) !important;
+      background-image:
+        radial-gradient(
+          ellipse 52% 150% at 8% 50%,
+          rgba(var(--tempo-sp-accent-rgb), 0.155) 0%,
+          transparent 74%
+        ),
+        linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.06) 0%,
+          rgba(255, 255, 255, 0.02) 100%
+        ) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(255, 255, 255, 0.155),
+        inset 0 1px 0 rgba(255, 255, 255, 0.085),
+        0 4px 14px rgba(0, 0, 0, 0.34) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"]:focus-within [data-testid="search-input"] {
+      background-color: rgba(14, 14, 18, 0.92) !important;
+      background-image:
+        radial-gradient(
+          ellipse 50% 150% at 7% 50%,
+          rgba(var(--tempo-sp-accent-rgb), 0.17) 0%,
+          transparent 72%
+        ),
+        linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.04) 0%,
+          transparent 100%
+        ) !important;
+      box-shadow:
+        inset 0 0 0 1px rgba(var(--tempo-sp-accent-rgb), 0.42),
+        inset 0 1px 0 rgba(255, 255, 255, 0.075),
+        0 0 0 3px rgba(var(--tempo-sp-accent-rgb), 0.085),
+        0 8px 24px rgba(0, 0, 0, 0.42) !important;
+      outline: none !important;
+    }
+
+    /* Search icon, softened Browse divider, Browse & Clear buttons inside search pill */
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] [data-testid="search-icon"] {
+      height: 44px !important;
+      min-block-size: 44px !important;
+      color: rgba(255, 255, 255, 0.56) !important;
+      transition: color 160ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"]:hover [data-testid="search-icon"] {
+      color: rgba(255, 255, 255, 0.86) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"]:focus-within [data-testid="search-icon"] {
+      color: var(--tempo-sp-accent) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] div:has(> [data-testid="browse-button"]) {
+      border-inline-start-color: rgba(255, 255, 255, 0.11) !important;
+      border-left-color: rgba(255, 255, 255, 0.11) !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] :is(
+      [data-testid="browse-button"],
+      [data-testid="clear-button"]
+    ) {
+      color: rgba(255, 255, 255, 0.58) !important;
+      transition: color 150ms ease, background-color 150ms ease, transform 150ms ease !important;
+    }
+
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] :is(
+      [data-testid="browse-button"],
+      [data-testid="clear-button"]
+    ):hover {
+      color: #ffffff !important;
+      transform: scale(1.05);
+    }
+
+    /* Matching dark obsidian dropdown for recent searches / search suggestions */
+    html:not([data-tempo-anim="off"]) :is(#recent-searches-dropdown, [data-testid="recent-searches-dropdown"]) {
+      border: 1px solid rgba(255, 255, 255, 0.09) !important;
+      border-radius: 14px !important;
+      background-color: rgba(14, 14, 18, 0.96) !important;
+      background-image:
+        radial-gradient(
+          ellipse 80% 42% at 18% 0%,
+          rgba(var(--tempo-sp-ambient-1-rgb), 0.11) 0%,
+          transparent 72%
+        ) !important;
+      box-shadow: 0 20px 52px rgba(0, 0, 0, 0.68) !important;
+    }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
     #tempo-spotify-dialog {
@@ -3388,6 +3709,7 @@
     @media (prefers-reduced-motion: reduce) {
       [data-testid="now-playing-bar"] *,
       .tempo-sp-ambient-layer,
+      .tempo-sp-nav-ambient-layer,
       .tempo-sp-tooltip,
       .tempo-sp-scrub-sheen,
       .tempo-sp-hover-caret,
@@ -4158,6 +4480,7 @@
     mountFrame = 0;
     applyVisualPrefs();
     ensureHeaderButtonsMounted();
+    if (prefs.animEnabled) ensureNavAmbientMounted();
     if (prefs.adBlockEnabled) silenceDomAdCards();
     const bar = document.querySelector('[data-testid="now-playing-bar"]');
     ensureAmbientMounted(bar);
