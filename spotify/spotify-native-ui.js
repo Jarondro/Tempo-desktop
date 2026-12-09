@@ -5240,10 +5240,9 @@
         background-color 180ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div {
-      transition:
-        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
-        background-color 160ms ease !important;
+    /* Volume slider always tracks 1:1 with zero rubber-band lag during drag or wheel */
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-background"] > div:not([data-testid="progress-bar-handle"]):not([data-progress-tooltip-anchor]) > div {
+      transition: none !important;
     }
 
     html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:hover [data-testid="progress-bar-background"] {
@@ -5257,7 +5256,8 @@
         0 0 18px rgba(var(--tempo-sp-accent-rgb), 0.34);
     }
 
-    /* Spring-blooming, velocity-reactive thumb (always flex so opacity/scale animate cleanly) */
+    /* Spring-blooming thumb (only playback progressbar needs linear left interpolation;
+       volume handle MUST track 1:1 with zero left transition lag!) */
     html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-handle"],
     html:not([data-tempo-anim="off"]) [data-testid="volume-bar"] [data-testid="progress-bar-handle"] {
       display: flex !important;
@@ -5272,11 +5272,18 @@
         0 0 0 2px rgba(var(--tempo-sp-accent-rgb), 0.32),
         0 2px 8px rgba(0, 0, 0, 0.56) !important;
       transition:
+        opacity 140ms ease,
+        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 160ms ease !important;
+      will-change: transform, opacity;
+    }
+
+    html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"] [data-testid="progress-bar-handle"] {
+      transition:
         left var(--progress-bar-duration, 200ms) linear,
         opacity 160ms ease,
         transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1),
         box-shadow 200ms ease !important;
-      will-change: transform, opacity;
     }
 
     html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"]:hover [data-testid="progress-bar-handle"],
@@ -5313,21 +5320,15 @@
         box-shadow 180ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-scrubbing="true"] [data-testid="progress-bar-handle"],
-    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-handle"] {
+    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-scrubbing="true"] [data-testid="progress-bar-handle"] {
       opacity: 1 !important;
-      transform: translateY(-50%) scale(1.22) !important;
+      transform: translateY(-50%) scale(1.2) !important;
       box-shadow:
         0 0 0 3.5px rgba(var(--tempo-sp-accent-rgb), 0.42),
         0 2px 10px rgba(0, 0, 0, 0.64) !important;
-    }
-
-    html:not([data-tempo-anim="off"]) [data-testid="volume-bar"][data-tempo-seek-glide="true"] [data-testid="progress-bar-handle"] {
       transition:
-        left 210ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 140ms ease,
-        transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
-        box-shadow 160ms ease !important;
+        opacity 100ms ease,
+        box-shadow 140ms ease !important;
     }
 
     html:not([data-tempo-anim="off"]) [data-testid="playback-progressbar"][data-tempo-seek-settle="true"] [data-testid="progress-bar-handle"] {
@@ -5501,6 +5502,7 @@
     .tempo-sp-tooltip {
       position: fixed;
       z-index: 999999;
+      contain: layout style;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -6056,6 +6058,7 @@
     totalSec: 0,
     lastRatio: 0,
     trackRect: null,
+    volTrackRect: null,
   };
 
   function readProgressTrackRect(pBar) {
@@ -6158,10 +6161,9 @@
     positionTip(progressTip, clampedX, rect.top, formatSeconds(ratio * totalSec), '');
   }
 
-  function updateVolumeTip(volBar, clientX) {
-    const track = volBar.querySelector('[data-testid="progress-bar"]') || volBar;
-    const rect = track.getBoundingClientRect();
-    if (rect.width <= 0) return;
+  function updateVolumeTip(volBar, clientX, useCachedRect) {
+    const rect = (useCachedRect && scrubPhys.volTrackRect) || readProgressTrackRect(volBar);
+    if (!rect || rect.width <= 0) return;
     let ratio;
     if (typeof clientX === 'number') {
       ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
@@ -6202,13 +6204,8 @@
           updateProgressTip(activeScrubEl, ev.clientX, true);
         }
       } else if (activeScrubType === 'volume') {
-        if (!scrubPhys.didDrag && Math.abs(ev.clientX - scrubPhys.downX) >= 5) {
-          scrubPhys.didDrag = true;
-          window.clearTimeout(volGlideTimer);
-          delete activeScrubEl.dataset.tempoSeekGlide;
-          activeScrubEl.dataset.tempoScrubbing = 'true';
-        }
-        updateVolumeTip(activeScrubEl, ev.clientX);
+        scrubPhys.didDrag = true;
+        updateVolumeTip(activeScrubEl, ev.clientX, true);
       }
       return;
     }
@@ -6226,9 +6223,15 @@
       }
     }
 
-    const vBar = target && target.closest('[data-testid="volume-bar"]');
-    if (vBar) updateVolumeTip(vBar, ev.clientX);
-    else hideTip(volumeTip);
+    const vBar =
+      target &&
+      target.closest(
+        '[data-testid="volume-bar"] [data-testid="progress-bar"], [data-testid="volume-bar"] input[type="range"]',
+      )
+        ? target.closest('[data-testid="volume-bar"]')
+        : null;
+    if (vBar) updateVolumeTip(vBar, ev.clientX, false);
+    else if (!volTipTimer) hideTip(volumeTip);
   }
 
   document.addEventListener(
@@ -6323,19 +6326,24 @@
         }
         return;
       }
-      const vBar = target && target.closest('[data-testid="volume-bar"]');
+      const vSliderHit =
+        target &&
+        target.closest(
+          '[data-testid="volume-bar"] [data-testid="progress-bar"], [data-testid="volume-bar"] input[type="range"]',
+        );
+      const vBar = vSliderHit ? target.closest('[data-testid="volume-bar"]') : null;
       if (vBar) {
         activeScrubType = 'volume';
         activeScrubEl = vBar;
         scrubPhys.downX = event.clientX;
         scrubPhys.didDrag = false;
+        scrubPhys.volTrackRect = readProgressTrackRect(vBar);
         window.clearTimeout(volGlideTimer);
-        if (!REDUCED_MOTION.matches) {
-          vBar.dataset.tempoSeekGlide = 'true';
-        } else {
-          vBar.dataset.tempoScrubbing = 'true';
-        }
-        updateVolumeTip(vBar, event.clientX);
+        window.clearTimeout(volTipTimer);
+        volTipTimer = 0;
+        delete vBar.dataset.tempoSeekGlide;
+        vBar.dataset.tempoScrubbing = 'true';
+        updateVolumeTip(vBar, event.clientX, true);
       }
     },
     true,
@@ -6393,15 +6401,8 @@
       scrubPhys.trackRect = null;
       scrubPhys.startSec = -1;
     } else if (endedType === 'volume') {
-      if (wasDrag || REDUCED_MOTION.matches) {
-        delete endedEl.dataset.tempoSeekGlide;
-      } else {
-        window.clearTimeout(volGlideTimer);
-        volGlideTimer = window.setTimeout(() => {
-          volGlideTimer = 0;
-          delete endedEl.dataset.tempoSeekGlide;
-        }, 230);
-      }
+      delete endedEl.dataset.tempoSeekGlide;
+      scrubPhys.volTrackRect = null;
       hideTip(volumeTip);
     }
 
@@ -6414,6 +6415,8 @@
   window.addEventListener('blur', endScrub);
 
   let volTipTimer = 0;
+  let lastWheelVol = -1;
+  let lastWheelVolAt = 0;
   let boundVolumeWheelEl = null;
   const onVolumeBarWheel = (event) => {
     if (!prefs.animEnabled) return;
@@ -6425,15 +6428,22 @@
     if (rect.width <= 0) return;
 
     event.preventDefault();
-    const input = volBar.querySelector('input[type="range"]');
+    const now = performance.now();
     let current = 0.5;
-    if (input) {
-      const v = Number.parseFloat(input.value);
-      const max = Number.parseFloat(input.max || '1') || 1;
-      if (Number.isFinite(v)) current = Math.max(0, Math.min(1, v / max));
+    if (lastWheelVol >= 0 && now - lastWheelVolAt < 220) {
+      current = lastWheelVol;
+    } else {
+      const input = volBar.querySelector('input[type="range"]');
+      if (input) {
+        const v = Number.parseFloat(input.value);
+        const max = Number.parseFloat(input.max || '1') || 1;
+        if (Number.isFinite(v)) current = Math.max(0, Math.min(1, v / max));
+      }
     }
     const step = event.deltaY < 0 ? 0.05 : -0.05;
     const next = Math.max(0, Math.min(1, Math.round((current + step) * 20) / 20));
+    lastWheelVol = next;
+    lastWheelVolAt = now;
     const clickX = rect.left + next * rect.width;
     const clickY = rect.top + rect.height / 2;
 
@@ -6442,7 +6452,10 @@
 
     positionTip(volumeTip, clickX, rect.top, `${Math.round(next * 100)} %`);
     window.clearTimeout(volTipTimer);
-    volTipTimer = window.setTimeout(() => hideTip(volumeTip), 900);
+    volTipTimer = window.setTimeout(() => {
+      volTipTimer = 0;
+      hideTip(volumeTip);
+    }, 850);
   };
 
   function ensureVolumeWheelBound(bar) {
@@ -6815,10 +6828,12 @@
         } else if (observedNavEl && observedNavEl.contains(target)) {
           pendingObsNav = true;
         } else if (observedBarEl && observedBarEl.contains(target)) {
-          // Ignore 1Hz progress-bar / elapsed-time ticks inside now-playing-bar
+          // Ignore 1Hz progress-bar ticks and high-frequency volume-bar drag updates
           if (
             typeof target.closest === 'function' &&
-            target.closest('[data-testid="playback-progressbar"], [data-testid="playback-position"]')
+            target.closest(
+              '[data-testid="playback-progressbar"], [data-testid="playback-position"], [data-testid="volume-bar"]',
+            )
           ) {
             continue;
           }
