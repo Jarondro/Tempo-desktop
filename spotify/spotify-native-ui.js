@@ -4472,9 +4472,9 @@
       background-color: rgba(255, 255, 255, 0.28) !important;
     }
 
-    /* Connected Main View Route Choreography, Tactile Cards, Tracklists & Menus
-       (Fast 145ms arrival with zero giant-layer promotion or delayed hero fade so
-       artist, album, playlist and search pages paint crisply and feel immediate) */
+    /* Connected Main View Route Choreography, Card-to-Page Open Portal, Cards & Tracklists
+       (Fast 145ms directional slide for Back/Forward + fluid 300ms shared-artwork card
+        expansion when opening Home shortcuts, shelf cards, or Library items) */
     html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="a"] {
       animation: tempo-sp-view-in-a 145ms var(--tempo-ease-out) both;
     }
@@ -4488,6 +4488,124 @@
     @keyframes tempo-sp-view-in-b {
       0% { opacity: 0.68; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 5px), 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    /* Card/Shortcut -> Entity Page Connected Open Choreography */
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="open-a"] {
+      animation: tempo-sp-open-view-a 270ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="open-b"] {
+      animation: tempo-sp-open-view-b 270ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes tempo-sp-open-view-a {
+      0% {
+        opacity: 0.32;
+        transform: translate3d(var(--tempo-open-dx, 0px), var(--tempo-open-dy, 16px), 0) scale(0.978);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+    }
+    @keyframes tempo-sp-open-view-b {
+      0% {
+        opacity: 0.32;
+        transform: translate3d(var(--tempo-open-dx, 0px), var(--tempo-open-dy, 16px), 0) scale(0.978);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+    }
+
+    /* Staggered hero-to-tracklist unfold (only active during the 340ms open window) */
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter^="open-"] [data-testid="entity-header"] {
+      animation: tempo-sp-hero-unfold 310ms cubic-bezier(0.16, 1, 0.3, 1) both;
+      transform-origin: center top;
+    }
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter^="open-"] [data-testid="action-bar"] {
+      animation: tempo-sp-body-rise 240ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+    }
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter^="open-"] [data-testid="playlist-tracklist"],
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter^="open-"] [data-testid="track-list"],
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter^="open-"] [data-testid="grid-container"] {
+      animation: tempo-sp-body-rise-deep 280ms cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+    }
+    @keyframes tempo-sp-hero-unfold {
+      0% { opacity: 0.28; transform: scale(1.032); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+    @keyframes tempo-sp-body-rise {
+      0% { opacity: 0; transform: translate3d(0, 14px, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+    @keyframes tempo-sp-body-rise-deep {
+      0% { opacity: 0; transform: translate3d(0, 20px, 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    }
+
+    /* Clipped Shared-Artwork Expansion Portal (exists only during the 330ms open transition) */
+    #tempo-sp-open-portal {
+      position: fixed;
+      z-index: 85;
+      overflow: hidden;
+      border-radius: 8px;
+      pointer-events: none;
+      contain: strict;
+    }
+    .tempo-sp-open-sheet {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      overflow: hidden;
+      border-radius: 10px;
+      background-color: #15151a;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.09),
+        0 18px 48px rgba(0, 0, 0, 0.44);
+      transform-origin: top left;
+      will-change: transform, opacity;
+      transition:
+        transform 290ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 180ms ease-out 115ms;
+    }
+    .tempo-sp-open-sheet-glow {
+      position: absolute;
+      inset: -24px;
+      width: calc(100% + 48px);
+      height: calc(100% + 48px);
+      object-fit: cover;
+      opacity: 0.34;
+      filter: blur(22px) saturate(135%);
+      transform: scale(1.12);
+      pointer-events: none;
+    }
+    .tempo-sp-open-sheet::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(16, 16, 20, 0.28) 0%, rgba(16, 16, 20, 0.86) 100%);
+      pointer-events: none;
+    }
+    .tempo-sp-open-art {
+      position: absolute;
+      object-fit: cover;
+      transform-origin: top left;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+      will-change: transform, opacity;
+      transition:
+        transform 295ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 135ms ease-out 160ms,
+        border-radius 260ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* Subtle hover zoom on Home shortcut thumbnails (e.g. Coldplay quick-access tile) */
+    html:not([data-tempo-anim="off"]) main img[data-testid="shortcut-image"] {
+      transition: transform 170ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main a:hover img[data-testid="shortcut-image"] {
+      transform: scale(1.045);
     }
 
     /* Disable Spotify's off-screen content-visibility skipping so fast scrolling
@@ -5821,6 +5939,127 @@
   let pendingTrackDirAt = 0;
   let pendingNavDir = 0; // -1 = back, 1 = forward, 0 = vertical/standard
   let pendingNavDirAt = 0;
+  let pendingCardOpen = null;
+
+  function findMainScrollViewport() {
+    const mainEl = document.querySelector('main');
+    if (!mainEl) return null;
+    return (
+      mainEl.closest('[data-overlayscrollbars-viewport]') ||
+      mainEl.querySelector('[data-overlayscrollbars-viewport]') ||
+      mainEl
+    );
+  }
+
+  function findClickedEntitySource(target) {
+    if (!(target instanceof Element)) return null;
+    if (
+      target.closest(
+        '[data-testid="play-button"], [data-testid="more-button"], [data-testid="add-button"], [data-testid="carousel-next-button"], [data-testid="carousel-previous-button"]',
+      )
+    ) {
+      return null;
+    }
+    const btnHit = target.closest('button');
+    if (btnHit && !btnHit.closest('[data-testid="shortcut-card"]')) {
+      // Allow shortcut-tile wrapper buttons/links, skip standalone action buttons inside cards
+      if (btnHit.closest('[data-encore-id="card"]') || btnHit.closest('[data-encore-id="listRow"]')) {
+        return null;
+      }
+    }
+
+    const mainEl = document.querySelector('main');
+    if (mainEl && mainEl.contains(target)) {
+      // 1. Shelf Card (e.g. Mix z nultých let, Albums, Playlists, Artists, Search cards)
+      const card = target.closest('[data-encore-id="card"]');
+      if (card) {
+        const img = card.querySelector(
+          'img[data-testid="card-image"], img[data-testid="entity-image"], img',
+        );
+        return { kind: 'card', boxEl: card, imgEl: img };
+      }
+
+      // 2. Home Quick-Access Shortcut Tile (e.g. Coldplay 460x80 horizontal tile)
+      let cur = target;
+      for (let depth = 0; cur && cur !== mainEl && depth < 7; depth++) {
+        if (cur.tagName === 'SECTION') break;
+        const scImgs = cur.querySelectorAll('img[data-testid="shortcut-image"]');
+        if (scImgs.length === 1) {
+          const r = cur.getBoundingClientRect();
+          if (r.width > 110 && r.height >= 44 && r.height <= 124) {
+            return { kind: 'shortcut', boxEl: cur, imgEl: scImgs[0] };
+          }
+        } else if (scImgs.length > 1) {
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    // 3. Your Library item click
+    const libRow = target.closest('#Desktop_LeftSidebar_Id [data-encore-id="listRow"]');
+    if (libRow) {
+      const img = libRow.querySelector('img[data-testid="entity-image"], img');
+      return { kind: 'library', boxEl: libRow, imgEl: img };
+    }
+
+    return null;
+  }
+
+  function captureCardOpenOrigin(target) {
+    const src = findClickedEntitySource(target);
+    if (!src || !src.boxEl) {
+      pendingCardOpen = null;
+      return;
+    }
+    const vp = findMainScrollViewport();
+    if (!vp) {
+      pendingCardOpen = null;
+      return;
+    }
+    const vpRect = vp.getBoundingClientRect();
+    const boxRect = src.boxEl.getBoundingClientRect();
+    if (vpRect.width < 200 || vpRect.height < 200 || boxRect.width < 32 || boxRect.height < 32) {
+      pendingCardOpen = null;
+      return;
+    }
+    const imgEl = src.imgEl;
+    const imgRect = imgEl ? imgEl.getBoundingClientRect() : null;
+    const imgSrc = imgEl ? imgEl.currentSrc || imgEl.src || '' : '';
+    let imgRadius = '6px';
+    if (imgEl) {
+      try {
+        imgRadius = getComputedStyle(imgEl).borderRadius || '6px';
+      } catch {}
+    }
+    pendingCardOpen = {
+      kind: src.kind,
+      at: performance.now(),
+      vpRect: {
+        left: vpRect.left,
+        top: vpRect.top,
+        width: vpRect.width,
+        height: vpRect.height,
+      },
+      boxRect: {
+        left: boxRect.left,
+        top: boxRect.top,
+        width: boxRect.width,
+        height: boxRect.height,
+      },
+      imgRect:
+        imgRect && imgRect.width >= 32 && imgRect.height >= 32
+          ? {
+              left: imgRect.left,
+              top: imgRect.top,
+              width: imgRect.width,
+              height: imgRect.height,
+            }
+          : null,
+      imgSrc,
+      imgRadius,
+    };
+  }
 
   document.addEventListener(
     'click',
@@ -5836,8 +6075,11 @@
         const navId = navBtn.getAttribute('data-testid') || '';
         pendingNavDir = navId === 'top-bar-back-button' ? -1 : 1;
         pendingNavDirAt = performance.now();
+        pendingCardOpen = null;
         return;
       }
+
+      captureCardOpenOrigin(target);
 
       const btn = target.closest('[data-testid="now-playing-bar"] button');
       if (!btn || btn.classList.contains('tempo-sp-quality-btn')) return;
@@ -6384,6 +6626,145 @@
   let viewEnterPhase = 'a';
   let viewEnterTimer = 0;
   let routeFrame = 0;
+  let activeOpenPortal = null;
+  let openPortalCleanupTimer = 0;
+  let openPortalRaf1 = 0;
+  let openPortalRaf2 = 0;
+
+  function cleanupOpenPortal() {
+    if (openPortalRaf1) {
+      cancelAnimationFrame(openPortalRaf1);
+      openPortalRaf1 = 0;
+    }
+    if (openPortalRaf2) {
+      cancelAnimationFrame(openPortalRaf2);
+      openPortalRaf2 = 0;
+    }
+    window.clearTimeout(openPortalCleanupTimer);
+    openPortalCleanupTimer = 0;
+    if (activeOpenPortal) {
+      try {
+        activeOpenPortal.remove();
+      } catch {}
+      activeOpenPortal = null;
+    }
+  }
+
+  function launchCardOpenPortal(origin, nextPath) {
+    cleanupOpenPortal();
+    if (!origin || !document.body) return;
+    const { vpRect, boxRect, imgRect, imgSrc, imgRadius, kind } = origin;
+    const heroH = Math.max(280, Math.min(540, Math.round(vpRect.height * 0.52)));
+
+    const portal = document.createElement('div');
+    portal.id = 'tempo-sp-open-portal';
+    portal.style.left = `${Math.round(vpRect.left)}px`;
+    portal.style.top = `${Math.round(vpRect.top)}px`;
+    portal.style.width = `${Math.round(vpRect.width)}px`;
+    portal.style.height = `${Math.round(vpRect.height)}px`;
+
+    // 1. Expanding Card Sheet (FLIP from clicked card/shortcut -> top hero expanse)
+    const sheet = document.createElement('div');
+    sheet.className = 'tempo-sp-open-sheet';
+    sheet.style.height = `${heroH}px`;
+
+    if (imgSrc) {
+      const glow = document.createElement('img');
+      glow.className = 'tempo-sp-open-sheet-glow';
+      glow.src = imgSrc;
+      glow.alt = '';
+      sheet.appendChild(glow);
+    }
+
+    const startSheetX =
+      kind === 'library'
+        ? Math.max(-40, Math.min(24, boxRect.left - vpRect.left))
+        : boxRect.left - vpRect.left;
+    const startSheetY = Math.max(0, Math.min(vpRect.height - 40, boxRect.top - vpRect.top));
+    const startSx = Math.max(0.06, Math.min(1, boxRect.width / vpRect.width));
+    const startSy = Math.max(0.08, Math.min(1, boxRect.height / heroH));
+
+    sheet.style.transform = `translate3d(${startSheetX.toFixed(1)}px, ${startSheetY.toFixed(1)}px, 0) scale(${startSx.toFixed(4)}, ${startSy.toFixed(4)})`;
+    sheet.style.opacity = kind === 'library' ? '0.68' : '0.9';
+    portal.appendChild(sheet);
+
+    // 2. Shared-Element Cover Art Flight (for Home shortcuts & shelf cards)
+    let artEl = null;
+    let startArtX = 0;
+    let startArtY = 0;
+    if (imgRect && imgSrc && kind !== 'library') {
+      startArtX = imgRect.left - vpRect.left;
+      startArtY = imgRect.top - vpRect.top;
+      artEl = document.createElement('img');
+      artEl.className = 'tempo-sp-open-art';
+      artEl.src = imgSrc;
+      artEl.alt = '';
+      artEl.style.left = `${startArtX.toFixed(1)}px`;
+      artEl.style.top = `${startArtY.toFixed(1)}px`;
+      artEl.style.width = `${imgRect.width.toFixed(1)}px`;
+      artEl.style.height = `${imgRect.height.toFixed(1)}px`;
+      artEl.style.borderRadius = imgRadius;
+      artEl.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      artEl.style.opacity = '1';
+      portal.appendChild(artEl);
+    }
+
+    document.body.appendChild(portal);
+    activeOpenPortal = portal;
+
+    // Force initial layout commit once so GPU FLIP transitions smoothly on next frame
+    void portal.offsetWidth;
+
+    const triggerFlight = () => {
+      openPortalRaf2 = 0;
+      if (activeOpenPortal !== portal) return;
+
+      sheet.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      sheet.style.opacity = '0';
+
+      if (artEl && imgRect) {
+        let destX = 48;
+        let destY = nextPath.startsWith('/artist/') ? 96 : 84;
+        let destW = Math.min(224, Math.max(imgRect.width * 1.15, 196));
+        let destH = destW;
+        let destRadius = nextPath.startsWith('/artist/') ? '14px' : '8px';
+
+        // If destination entity-header already mounted a square/round cover <img>, lock onto its exact pixel rect!
+        const hdr = document.querySelector('main [data-testid="entity-header"]');
+        if (hdr) {
+          const destImg = hdr.querySelector('img');
+          if (destImg) {
+            const dr = destImg.getBoundingClientRect();
+            if (dr.width >= 96 && dr.height >= 96 && dr.width < vpRect.width * 0.45) {
+              destX = dr.left - vpRect.left;
+              destY = dr.top - vpRect.top;
+              destW = dr.width;
+              destH = dr.height;
+              try {
+                destRadius = getComputedStyle(destImg).borderRadius || destRadius;
+              } catch {}
+            }
+          }
+        }
+
+        const dx = destX - startArtX;
+        const dy = destY - startArtY;
+        const sx = destW / imgRect.width;
+        const sy = destH / imgRect.height;
+        artEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        artEl.style.borderRadius = destRadius;
+        artEl.style.opacity = '0';
+      }
+    };
+
+    openPortalRaf1 = requestAnimationFrame(() => {
+      openPortalRaf1 = 0;
+      // Wait one extra frame so React commits the destination header if already cached
+      openPortalRaf2 = requestAnimationFrame(triggerFlight);
+    });
+
+    openPortalCleanupTimer = window.setTimeout(cleanupOpenPortal, 350);
+  }
 
   function handleRouteChange(explicitPath, action) {
     const nextPath =
@@ -6400,9 +6781,14 @@
 
     // Avoid pulsing the view on every keystroke while typing inside /search/*
     if (prevPath.startsWith('/search') && nextPath.startsWith('/search')) {
+      pendingCardOpen = null;
       return;
     }
-    if (!prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) return;
+    if (!prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) {
+      pendingCardOpen = null;
+      cleanupOpenPortal();
+      return;
+    }
 
     const now = performance.now();
     let navDir = now - pendingNavDirAt < 1200 ? pendingNavDir : 0;
@@ -6412,15 +6798,47 @@
     pendingNavDir = 0;
     pendingNavDirAt = 0;
 
+    const isEntityDestination =
+      /^\/(artist|playlist|album|show|episode|collection|station|genre|section|user)\b/.test(
+        nextPath,
+      );
+    const cardOrigin =
+      navDir === 0 &&
+      isEntityDestination &&
+      pendingCardOpen &&
+      now - pendingCardOpen.at < 750
+        ? pendingCardOpen
+        : null;
+    pendingCardOpen = null;
+
+    if (cardOrigin) {
+      launchCardOpenPortal(cardOrigin, nextPath);
+    } else {
+      cleanupOpenPortal();
+    }
+
     if (routeFrame) cancelAnimationFrame(routeFrame);
     routeFrame = requestAnimationFrame(() => {
       routeFrame = 0;
       const mainEl = document.querySelector('main');
       if (!mainEl) return;
       viewEnterPhase = viewEnterPhase === 'a' ? 'b' : 'a';
-      const phase = viewEnterPhase;
-      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 10}px`);
-      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '5px' : '0px');
+      const phase = cardOrigin ? `open-${viewEnterPhase}` : viewEnterPhase;
+
+      if (cardOrigin) {
+        const vp = cardOrigin.vpRect;
+        const bx = cardOrigin.boxRect;
+        const relCx = (bx.left + bx.width * 0.5 - (vp.left + vp.width * 0.5)) / (vp.width * 0.5);
+        const relCy = (bx.top + bx.height * 0.5 - (vp.top + vp.height * 0.35)) / (vp.height * 0.5);
+        const openDx = Math.max(-22, Math.min(22, Math.round(relCx * 18)));
+        const openDy = Math.max(8, Math.min(26, Math.round(14 + relCy * 10)));
+        mainEl.style.setProperty('--tempo-open-dx', `${openDx}px`);
+        mainEl.style.setProperty('--tempo-open-dy', `${openDy}px`);
+      } else {
+        mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 10}px`);
+        mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '5px' : '0px');
+      }
+
       mainEl.dataset.tempoViewEnter = phase;
       window.clearTimeout(viewEnterTimer);
       viewEnterTimer = window.setTimeout(() => {
@@ -6428,7 +6846,7 @@
         if (mainEl.dataset.tempoViewEnter === phase) {
           delete mainEl.dataset.tempoViewEnter;
         }
-      }, 165);
+      }, cardOrigin ? 360 : 165);
     });
   }
 
@@ -6810,6 +7228,7 @@
   document.addEventListener('visibilitychange', () => {
     window.clearTimeout(hiddenGcTimer);
     if (document.hidden) {
+      cleanupOpenPortal();
       hiddenGcTimer = window.setTimeout(() => {
         if (document.hidden) trimSpotifyUiMemory();
       }, 2500);
