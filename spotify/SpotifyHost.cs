@@ -2,7 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -85,10 +88,9 @@ internal sealed class SpotifyHost : Form
     private bool wasVisible;
     private bool wasForeground;
     private bool wasMouseDown;
-    private bool captionDragPending;
-    private PointStruct captionDragStartPt;
-    private long lastCaptionClickMs;
-    private PointStruct lastCaptionClickPt;
+    private TcpListener dragBridgeListener;
+    private volatile bool dragBridgeRunning;
+    private long suppressFocusUntilMs;
     private int focusRetryTicks;
     private long lastAutoFocusMs;
     private long attachedAtMs = -1;
@@ -98,11 +100,27 @@ internal sealed class SpotifyHost : Form
     private int trimBusy;
     private readonly Stopwatch focusClock = Stopwatch.StartNew();
 
+    private const int DragBridgePort = 47921;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PointStruct { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public Rect rcCaret;
+    }
 
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr window);
@@ -113,9 +131,11 @@ internal sealed class SpotifyHost : Form
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")]
-    private static extern bool PostMessage(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")]
-    private static extern bool ReleaseCapture();
+    private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr window, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")]
@@ -137,6 +157,8 @@ internal sealed class SpotifyHost : Form
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int cx, int cy, uint flags);
@@ -154,10 +176,15 @@ internal sealed class SpotifyHost : Form
     private const int SW_HIDE = 0;
     private const int SW_SHOWNA = 8;
     private const int VK_LBUTTON = 0x01;
+    private const int VK_RBUTTON = 0x02;
+    private const int SM_SWAPBUTTON = 23;
     private const int WM_SETFOCUS = 0x0007;
     private const int WM_MOUSEACTIVATE = 0x0021;
     private const uint WM_NCLBUTTONDOWN = 0x00A1;
-    private const uint WM_NCLBUTTONDBLCLK = 0x00A3;
+    private const uint WM_SYSCOMMAND = 0x0112;
+    private const int SC_MOVE = 0xF010;
+    private const int SC_MAXIMIZE = 0xF030;
+    private const int SC_RESTORE = 0xF120;
     private const int HTCAPTION = 2;
     private const int RGN_DIFF = 4;
     private const int MA_ACTIVATE = 1;
@@ -370,18 +397,21 @@ internal sealed class SpotifyHost : Form
         {
             ShowWindow(Handle, SW_HIDE);
             FitParent();
+            if (integratedOverlay && header == 0) StartDragBridge();
             if (parent != IntPtr.Zero) follow.Start();
             await StartNativePlayer();
         };
         FormClosing += (sender, args) =>
         {
             closingHost = true;
+            StopDragBridge();
             follow.Stop();
             nativeController.Shutdown();
         };
         FormClosed += (sender, args) =>
         {
             closingHost = true;
+            StopDragBridge();
             follow.Dispose();
             tips.Dispose();
             nativeController.Dispose();
@@ -474,6 +504,171 @@ internal sealed class SpotifyHost : Form
         return true;
     }
 
+    private bool IsParentInMoveSize()
+    {
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return false;
+        uint pid;
+        uint tid = GetWindowThreadProcessId(parent, out pid);
+        if (tid == 0) return false;
+        var gti = new GuiThreadInfo();
+        gti.cbSize = Marshal.SizeOf(typeof(GuiThreadInfo));
+        return GetGUIThreadInfo(tid, ref gti) && gti.hwndMoveSize != IntPtr.Zero;
+    }
+
+    private void StartDragBridge()
+    {
+        if (dragBridgeRunning) return;
+        try
+        {
+            var listener = new TcpListener(IPAddress.Loopback, DragBridgePort);
+            listener.Start();
+            dragBridgeListener = listener;
+            dragBridgeRunning = true;
+
+            var thread = new Thread(() => RunDragBridgeLoop(listener));
+            thread.IsBackground = true;
+            thread.Name = "TempoDragBridge";
+            thread.Start();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Tempo drag bridge warning: " + ex.Message);
+        }
+    }
+
+    private void StopDragBridge()
+    {
+        dragBridgeRunning = false;
+        var listener = Interlocked.Exchange(ref dragBridgeListener, null);
+        if (listener != null)
+        {
+            try { listener.Stop(); } catch { }
+        }
+    }
+
+    private void RunDragBridgeLoop(TcpListener listener)
+    {
+        const string okResponse =
+            "HTTP/1.1 204 No Content\r\n" +
+            "Access-Control-Allow-Origin: https://xpui.app.spotify.com\r\n" +
+            "Access-Control-Allow-Private-Network: true\r\n" +
+            "Connection: close\r\n\r\n";
+        byte[] okBytes = Encoding.ASCII.GetBytes(okResponse);
+
+        while (dragBridgeRunning)
+        {
+            TcpClient client = null;
+            try
+            {
+                client = listener.AcceptTcpClient();
+            }
+            catch
+            {
+                if (!dragBridgeRunning) break;
+                continue;
+            }
+
+            try
+            {
+                using (client)
+                {
+                    client.ReceiveTimeout = 400;
+                    client.SendTimeout = 400;
+                    var stream = client.GetStream();
+                    byte[] buf = new byte[1024];
+                    int read = stream.Read(buf, 0, buf.Length);
+                    if (read > 0)
+                    {
+                        string req = Encoding.ASCII.GetString(buf, 0, read);
+                        bool validOrigin =
+                            req.IndexOf("xpui.app.spotify.com", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (validOrigin)
+                        {
+                            if (req.StartsWith("POST /drag ", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    if (!closingHost && !IsDisposed && IsHandleCreated)
+                                        BeginInvoke(new Action(HandleCaptionDrag));
+                                }
+                                catch { }
+                            }
+                            else if (req.StartsWith("POST /dblclick ", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    if (!closingHost && !IsDisposed && IsHandleCreated)
+                                        BeginInvoke(new Action(HandleCaptionDoubleClick));
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    stream.Write(okBytes, 0, okBytes.Length);
+                    stream.Flush();
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static bool IsPrimaryMouseButtonDown()
+    {
+        int vk = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+
+    private bool IsCursorInCaptionStrip(out PointStruct pt, double maxHeightDip)
+    {
+        pt = new PointStruct();
+        Rect bounds;
+        if (!IsCursorInsideNativeHost(out pt, out bounds)) return false;
+        double scale = Math.Max(1.0, CurrentDpi() / 96.0);
+        int captionBarH = (int)Math.Ceiling(maxHeightDip * scale);
+        return pt.Y < bounds.Top + captionBarH;
+    }
+
+    private void HandleCaptionDrag()
+    {
+        if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent) || GetForegroundWindow() != parent) return;
+        if (!IsPrimaryMouseButtonDown()) return;
+
+        // Allow generous vertical tolerance (180 dip) in case user yanked quickly downward from the 64px top bar.
+        PointStruct pt;
+        if (!IsCursorInCaptionStrip(out pt, 180.0)) return;
+
+        focusRetryTicks = 0;
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 400;
+        nativeController.ReleaseCaptureForParentDrag(parent);
+        IntPtr lParam = MakeLParam(pt.X, pt.Y);
+        if (IsZoomed(parent))
+        {
+            // Native maximized drag-to-restore centered under cursor
+            PostMessage(parent, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), lParam);
+        }
+        else
+        {
+            // Immediate 0-threshold native OS move loop with full Aero Snap
+            PostMessage(parent, WM_SYSCOMMAND, new IntPtr(SC_MOVE | HTCAPTION), lParam);
+        }
+    }
+
+    private void HandleCaptionDoubleClick()
+    {
+        if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent) || GetForegroundWindow() != parent) return;
+
+        PointStruct pt;
+        if (!IsCursorInCaptionStrip(out pt, 72.0)) return;
+
+        focusRetryTicks = 0;
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 250;
+        nativeController.CancelInputCapture();
+        IntPtr cmd = new IntPtr(IsZoomed(parent) ? SC_RESTORE : SC_MAXIMIZE);
+        PostMessage(parent, WM_SYSCOMMAND, cmd, IntPtr.Zero);
+    }
+
     private void UpdateActivation(bool restoreFocus = false)
     {
         if (closingHost || IsDisposed) return;
@@ -491,7 +686,6 @@ internal sealed class SpotifyHost : Form
         {
             focusRetryTicks = 0;
             wasMouseDown = false;
-            captionDragPending = false;
             if (deactivated && initialized && nativeController.IsAttached)
             {
                 nativeController.NotifyWindowActive(false);
@@ -547,7 +741,6 @@ internal sealed class SpotifyHost : Form
             {
                 focusRetryTicks = 0;
                 wasMouseDown = false;
-                captionDragPending = false;
                 nativeController.NotifyWindowActive(false);
                 return;
             }
@@ -557,72 +750,19 @@ internal sealed class SpotifyHost : Form
             PointStruct cursorPt;
             Rect hostRect;
             bool cursorInside = IsCursorInsideNativeHost(out cursorPt, out hostRect);
-            uint dpiNow = CurrentDpi();
-            double scaleNow = Math.Max(1.0, dpiNow / 96.0);
+            double scaleNow = Math.Max(1.0, CurrentDpi() / 96.0);
             int captionBarH = (int)Math.Ceiling(64.0 * scaleNow);
-            bool cursorInCaptionBar =
-                integratedOverlay &&
-                header == 0 &&
-                cursorInside &&
-                cursorPt.Y < hostRect.Top + captionBarH;
-
-            int desiredInterval = (cursorInCaptionBar || captionDragPending) ? 16 : 50;
-            if (follow.Interval != desiredInterval) follow.Interval = desiredInterval;
-
-            bool mouseDownNow = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool cursorInTopOrEdge = !cursorInside || cursorPt.Y < hostRect.Top + captionBarH;
+            bool mouseDownNow = IsPrimaryMouseButtonDown();
             bool mouseJustPressed = mouseDownNow && !wasMouseDown;
             wasMouseDown = mouseDownNow;
 
-            if (integratedOverlay && header == 0)
+            // Never steal focus back to Spotify while user is dragging/resizing Tempo or holding down in top bar/cutout.
+            if (IsParentInMoveSize() ||
+                focusClock.ElapsedMilliseconds < suppressFocusUntilMs ||
+                (mouseDownNow && cursorInTopOrEdge))
             {
-                if (!mouseDownNow)
-                {
-                    captionDragPending = false;
-                }
-                else if (mouseJustPressed && cursorInCaptionBar)
-                {
-                    if (nativeController.HitTestScreenPoint(cursorPt.X, cursorPt.Y) == HTCAPTION)
-                    {
-                        long nowMs = focusClock.ElapsedMilliseconds;
-                        var dblSize = SystemInformation.DoubleClickSize;
-                        bool isDoubleClick =
-                            lastCaptionClickMs > 0 &&
-                            (nowMs - lastCaptionClickMs) <= SystemInformation.DoubleClickTime &&
-                            Math.Abs(cursorPt.X - lastCaptionClickPt.X) <= dblSize.Width &&
-                            Math.Abs(cursorPt.Y - lastCaptionClickPt.Y) <= dblSize.Height;
-
-                        if (isDoubleClick)
-                        {
-                            lastCaptionClickMs = 0;
-                            captionDragPending = false;
-                            nativeController.CancelInputCapture();
-                            ReleaseCapture();
-                            PostMessage(parent, WM_NCLBUTTONDBLCLK, new IntPtr(HTCAPTION), MakeLParam(cursorPt.X, cursorPt.Y));
-                            return;
-                        }
-
-                        lastCaptionClickMs = nowMs;
-                        lastCaptionClickPt = cursorPt;
-                        captionDragPending = true;
-                        captionDragStartPt = cursorPt;
-                        return;
-                    }
-                }
-                else if (captionDragPending)
-                {
-                    PointStruct movePt;
-                    if (GetCursorPos(out movePt) &&
-                        (Math.Abs(movePt.X - captionDragStartPt.X) >= 4 || Math.Abs(movePt.Y - captionDragStartPt.Y) >= 4))
-                    {
-                        captionDragPending = false;
-                        lastCaptionClickMs = 0;
-                        nativeController.CancelInputCapture();
-                        ReleaseCapture();
-                        PostMessage(parent, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), MakeLParam(movePt.X, movePt.Y));
-                        return;
-                    }
-                    return;
-                }
+                return;
             }
 
             bool clickedInsideSpotify = mouseJustPressed && cursorInside;

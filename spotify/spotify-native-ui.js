@@ -2606,6 +2606,17 @@
       --tempo-ease-smooth: cubic-bezier(0.25, 0.9, 0.3, 1);
     }
 
+    /* Tempo Desktop owns outer window dragging via SpotifyHost; never let embedded
+       Spotify's child HWND return HTCAPTION or initiate its own SC_MOVE loop. */
+    .body-drag-top,
+    #global-nav-bar {
+      -webkit-app-region: no-drag !important;
+      app-region: no-drag !important;
+    }
+    .body-drag-top {
+      pointer-events: none !important;
+    }
+
     /* Tempo top-bar switcher & settings buttons inside Spotify header */
     :is(#tempo-youtube-music, #tempo-spotify-settings) {
       display: inline-grid;
@@ -5866,6 +5877,86 @@
     } else {
       scheduleDomSync();
     }
+  });
+
+  /* =========================================================================
+     Tempo Outer-Window Drag & Double-Click Maximize Bridge (Top Header Bar)
+     ========================================================================= */
+  const TEMPO_DRAG_BRIDGE_URL = 'http://127.0.0.1:47921';
+  let navDragCandidate = null;
+
+  function isTempoNavDragTarget(target) {
+    if (!(target instanceof Element)) return false;
+    if (document.querySelector('#tempo-spotify-dialog[open]')) return false;
+    const nav = target.closest('#global-nav-bar');
+    if (!nav) return false;
+    if (
+      target.closest(
+        'button, a, input, textarea, select, label, [role="button"], [role="link"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="dialog"], [role="searchbox"], [role="combobox"], [role="tab"], form[role="search"], #search-dropdown, [data-testid="search-dropdown"], #recent-searches-dropdown, [data-testid="recent-searches-dropdown"], [contenteditable="true"]',
+      )
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function signalTempoWindowHost(action) {
+    try {
+      fetch(`${TEMPO_DRAG_BRIDGE_URL}/${action}`, {
+        method: 'POST',
+        mode: 'no-cors',
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  }
+
+  document.addEventListener(
+    'mousedown',
+    (event) => {
+      if (event.button !== 0) return;
+      if (!isTempoNavDragTarget(event.target)) {
+        navDragCandidate = null;
+        return;
+      }
+      event.preventDefault();
+      if (event.detail >= 2) {
+        navDragCandidate = null;
+        signalTempoWindowHost('dblclick');
+        return;
+      }
+      navDragCandidate = { x: event.screenX, y: event.screenY };
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'mousemove',
+    (event) => {
+      if (!navDragCandidate) return;
+      if ((event.buttons & 1) === 0) {
+        navDragCandidate = null;
+        return;
+      }
+      if (
+        Math.abs(event.screenX - navDragCandidate.x) >= 2 ||
+        Math.abs(event.screenY - navDragCandidate.y) >= 2
+      ) {
+        navDragCandidate = null;
+        signalTempoWindowHost('drag');
+      }
+    },
+    true,
+  );
+
+  window.addEventListener(
+    'mouseup',
+    () => {
+      navDragCandidate = null;
+    },
+    true,
+  );
+  window.addEventListener('blur', () => {
+    navDragCandidate = null;
   });
 
   start();

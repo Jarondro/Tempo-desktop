@@ -68,6 +68,12 @@ internal sealed class NativeSpotifyController : IDisposable
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")]
     private static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
@@ -538,10 +544,23 @@ internal sealed class NativeSpotifyController : IDisposable
         int h = Math.Max(1, hostControl.ClientSize.Height);
         if (dpi == 0) dpi = 96;
 
-        if (!force && w == lastWidth && h == lastHeight && dpi == lastDpi)
+        // Always verify embedded Spotify stays welded flush at (0, 0, w, h) inside hostControl.
+        bool drifted = false;
+        RECT spRect;
+        RECT hostRect;
+        if (GetWindowRect(spotifyHwnd, out spRect) && GetWindowRect(hostControl.Handle, out hostRect))
+        {
+            drifted =
+                spRect.Left != hostRect.Left ||
+                spRect.Top != hostRect.Top ||
+                (spRect.Right - spRect.Left) != w ||
+                (spRect.Bottom - spRect.Top) != h;
+        }
+
+        if (!force && !drifted && w == lastWidth && h == lastHeight && dpi == lastDpi)
             return;
 
-        uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | (force ? SWP_FRAMECHANGED : 0u);
+        uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | ((force || drifted) ? SWP_FRAMECHANGED : 0u);
         SetWindowPos(spotifyHwnd, IntPtr.Zero, 0, 0, w, h, flags);
         ApplyCaptionCutoutRegion(spotifyHwnd, w, h, dpi);
 
@@ -562,13 +581,59 @@ internal sealed class NativeSpotifyController : IDisposable
 
     public void CancelInputCapture()
     {
-        if (spotifyHwnd == IntPtr.Zero || !IsWindow(spotifyHwnd)) return;
-        IntPtr ignored;
-        SendMessageTimeout(spotifyHwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
-        IntPtr target = ResolveFocusTarget();
-        if (target != IntPtr.Zero && target != spotifyHwnd)
+        uint ourTid = GetCurrentThreadId();
+        if (spotifyHwnd != IntPtr.Zero && IsWindow(spotifyHwnd))
         {
-            SendMessageTimeout(target, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
+            uint spPid;
+            uint spTid = GetWindowThreadProcessId(spotifyHwnd, out spPid);
+            if (spTid != 0 && spTid != ourTid)
+            {
+                if (AttachThreadInput(ourTid, spTid, true))
+                {
+                    try { ReleaseCapture(); }
+                    finally { AttachThreadInput(ourTid, spTid, false); }
+                }
+            }
+            IntPtr ignored;
+            SendMessageTimeout(spotifyHwnd, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
+            IntPtr target = ResolveFocusTarget();
+            if (target != IntPtr.Zero && target != spotifyHwnd)
+            {
+                uint targetPid;
+                uint targetTid = GetWindowThreadProcessId(target, out targetPid);
+                if (targetTid != 0 && targetTid != ourTid && targetTid != spTid)
+                {
+                    if (AttachThreadInput(ourTid, targetTid, true))
+                    {
+                        try { ReleaseCapture(); }
+                        finally { AttachThreadInput(ourTid, targetTid, false); }
+                    }
+                }
+                SendMessageTimeout(target, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out ignored);
+            }
+        }
+        ReleaseCapture();
+    }
+
+    public void ReleaseCaptureForParentDrag(IntPtr parentHwnd)
+    {
+        CancelInputCapture();
+        if (parentHwnd == IntPtr.Zero || !IsWindow(parentHwnd)) return;
+
+        uint ourTid = GetCurrentThreadId();
+        uint parentPid;
+        uint parentTid = GetWindowThreadProcessId(parentHwnd, out parentPid);
+        if (parentTid != 0 && parentTid != ourTid)
+        {
+            if (AttachThreadInput(ourTid, parentTid, true))
+            {
+                try
+                {
+                    ReleaseCapture();
+                    SetFocus(parentHwnd);
+                }
+                finally { AttachThreadInput(ourTid, parentTid, false); }
+            }
         }
     }
 
