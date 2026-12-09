@@ -70,29 +70,73 @@
      Slots & ProductState Overrides, Audio Ad Safety Net
      ========================================================================= */
   const AD_REQUEST_RE =
-    /^https?:\/\/([^/]+\.)?(ads-fa\.spotify\.com|ads\.spotify\.com|admocker\.spotify\.com|adstudio-assets\.scdn\.co|adeventtracker\.spotify\.com|pixel\.spotify\.com|pixel-static\.spotify\.com|analytics\.spotify\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|imasdk\.googleapis\.com|adxcel\.com|amillionads\.com|2mdn\.net)(\/|$)|\/ad-logic\/|\/ads-identity-web-enricher\/|open\.spotifycdn\.com\/cdn\/(js\/retargeting-pixels|js\/gtm|templates\/leaderboard)/i;
-  const AD_MEDIA_SRC_RE = /(\/mp3-ad\/|adstudio-assets\.scdn\.co|spclient\.wg\.spotify\.com\/ad-logic\/)/i;
+    /^https?:\/\/([^/]+\.)?(ads-fa\.spotify\.com|ads\.spotify\.com|admocker\.spotify\.com|adstudio-assets\.scdn\.co|adeventtracker\.spotify\.com|aet\.spotify\.com|pixel\.spotify\.com|pixel-static\.spotify\.com|analytics\.spotify\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|imasdk\.googleapis\.com|adxcel\.com|amillionads\.com|2mdn\.net)(\/|$)|\/ad-logic\/|\/ads\/v\d+\/|\/ads-identity-web-enricher\/|open\.spotifycdn\.com\/cdn\/(js\/retargeting-pixels|js\/gtm|templates\/leaderboard)/i;
+  const AD_MEDIA_SRC_RE = /(\/mp3-ad\/|adstudio-assets\.scdn\.co|spclient\.wg\.spotify\.com\/(ad-logic|ads)\/)/i;
   const AD_CARD_CONTAINER_SELECTOR =
     '[data-testid="home-ads-container"], [data-testid="home-ad-card"], [data-testid="home-ad-video-asset"], [data-testid="leaderboard-ad-element"], #leaderboard-ad-element, [data-testid="billboard-ad"], [data-testid="hpto-ad"], [data-testid="ad-slot"]';
+  const BLOCKED_AD_ENDPOINT = 'https://127.0.0.1:1/blocked';
+  const BLOCKED_STREAM_INTERVAL_SEC = 86400000; // 1000 days in seconds (Spotify multiplies by 1000 to ms)
   const FALLBACK_AD_SLOTS = [
-    'audio',
-    'billboard',
+    'stream',
+    'preroll',
+    'hpto',
     'leaderboard',
     'sponsored-playlist',
-    'stream',
-    'hpto',
     'embedded-npv',
+    'embedded-playlist',
+    'stream-user-actions',
+    'music-see-all',
+    'podcast-preroll',
+    'podcast-midroll-1',
+    'podcast-midroll-2',
+    'podcast-midroll-3',
+    'podcast-midroll-4',
+    'podcast-midroll-5',
+    'podcast-postroll',
+    'podcast-creator-sponsorship-1',
+    'podcast-creator-sponsorship-2',
+    'podcast-show-page',
+    'podcast-episode-page',
+    'podcast-see-all',
+    'audio',
+    'billboard',
     'watchnow',
     'midroll-watch-feed',
+  ];
+  const WATCHED_AD_SLOTS = [
+    'stream',
+    'preroll',
+    'hpto',
+    'leaderboard',
+    'sponsored-playlist',
+    'embedded-npv',
+    'embedded-playlist',
+    'podcast-preroll',
+    'podcast-midroll-1',
+    'podcast-midroll-2',
+    'podcast-midroll-3',
+    'podcast-midroll-4',
+    'podcast-midroll-5',
+    'podcast-postroll',
   ];
 
   const adBlockRuntime = {
     applyGen: 0,
     productStatePatched: false,
     productStateSubWired: false,
-    originalSlotEnabled: new Map(),
+    lastPsRetryAt: 0,
+    adEngineDisabled: false,
+    endpointsBlocked: false,
+    originalSlotSettings: new Map(),
     disabledSlotIds: new Set(),
     disabledManagers: new Set(),
+    slotSubscriptions: [],
+    stateSubscription: null,
+    inStreamSubscription: null,
+    sweepTimers: [],
+    maintenanceTimer: 0,
+    stateReapplyTimer: 0,
+    clearedSlotAds: 0,
     blockedRequests: 0,
     handledAudioAds: 0,
     lastStatusSync: 0,
@@ -102,15 +146,26 @@
   const adAudioGuard = {
     mutedByGuard: false,
     prevMuted: false,
+    prevVolume: -1,
     lastAdId: '',
     lastSkipAt: 0,
     skipAttemptsForAd: 0,
+    verifyUnmuteTimer: 0,
   };
 
   let statusSyncQueued = false;
   function scheduleAdBlockStatusSync() {
     if (statusSyncQueued) return;
     statusSyncQueued = true;
+    if (document.hidden) {
+      Promise.resolve().then(() => {
+        statusSyncQueued = false;
+        try {
+          updateAdBlockDialogStatus();
+        } catch {}
+      });
+      return;
+    }
     requestAnimationFrame(() => {
       statusSyncQueued = false;
       updateAdBlockDialogStatus();
@@ -340,7 +395,7 @@
   function pbDecodeSlotSettingsEntry(buf) {
     let pos = 0;
     const end = buf.length;
-    const entry = { id: '', enabled: false };
+    const entry = { id: '', enabled: false, display: null, expiry: null, stream: null };
     while (pos < end) {
       const tag = pbReadVarint(buf, pos, end);
       if (!tag || tag.val === 0) break;
@@ -357,6 +412,21 @@
         const v = pbReadVarint(buf, pos, end);
         if (!v) break;
         entry.enabled = v.val !== 0;
+        pos = v.pos;
+      } else if (field === 3 && wire === 0) {
+        const v = pbReadVarint(buf, pos, end);
+        if (!v) break;
+        entry.display = v.val;
+        pos = v.pos;
+      } else if (field === 4 && wire === 0) {
+        const v = pbReadVarint(buf, pos, end);
+        if (!v) break;
+        entry.expiry = v.val;
+        pos = v.pos;
+      } else if (field === 5 && wire === 0) {
+        const v = pbReadVarint(buf, pos, end);
+        if (!v) break;
+        entry.stream = v.val;
         pos = v.pos;
       } else {
         pos = pbSkipField(buf, pos, end, wire);
@@ -444,6 +514,23 @@
 
   function pbEncodeUpdateSlotEnabled(slotId, enabled) {
     return pbConcat([pbStringField(1, slotId), pbVarintField(2, enabled ? 1 : 0)]);
+  }
+
+  function pbEncodeUpdateTimeInterval(slotId, timeIntervalSec) {
+    return pbConcat([pbStringField(1, slotId), pbVarintField(2, timeIntervalSec)]);
+  }
+
+  function pbEncodeUpdateAdServerEndpoint(slotIds, url) {
+    const parts = [];
+    for (let i = 0; i < slotIds.length; i++) {
+      parts.push(pbStringField(1, slotIds[i]));
+    }
+    if (url) parts.push(pbStringField(2, url));
+    return pbConcat(parts);
+  }
+
+  function pbEncodeUpdateAdStateEndpoint(url) {
+    return url ? pbStringField(1, url) : new Uint8Array(0);
   }
 
   function pbEncodeClearSlot(slotId) {
@@ -1319,6 +1406,8 @@
     productStateApi: null,
     esperantoTransport: null,
     adManagers: null,
+    adsCoreConnector: null,
+    homeAds: null,
     reduxStore: null,
     refreshFromApi: null,
     streamingQuality: 0,
@@ -1352,6 +1441,13 @@
     }
   }
 
+  const PRODUCT_STATE_AD_OVERRIDES = {
+    ads: '0',
+    'ab-ad-player-targeting': '0',
+    'ad-session-persistence': '0',
+    'ad-formats-preroll-video': '0',
+  };
+
   async function applyProductStateAdsOverride(enableBlock) {
     const api = state.productStateApi;
     const inner = api && api.productStateApi ? api.productStateApi : api;
@@ -1359,30 +1455,43 @@
     if (enableBlock) {
       if (inner && typeof inner.putOverridesValues === 'function') {
         try {
-          await inner.putOverridesValues({ pairs: { ads: '0' } });
+          await inner.putOverridesValues({ pairs: PRODUCT_STATE_AD_OVERRIDES });
           return true;
         } catch {}
       }
       const res = await esperantoCallSingle(
         'spotify.product_state.esperanto.proto.ProductState',
         'PutOverridesValues',
-        pbEncodePutOverridesValues({ ads: '0' }),
+        pbEncodePutOverridesValues(PRODUCT_STATE_AD_OVERRIDES),
       );
       return res !== null;
     }
 
+    const keys = Object.keys(PRODUCT_STATE_AD_OVERRIDES);
     if (inner && typeof inner.delOverridesValues === 'function') {
       try {
-        await inner.delOverridesValues({ keys: ['ads'] });
+        await inner.delOverridesValues({ keys });
         return true;
       } catch {}
     }
     const res = await esperantoCallSingle(
       'spotify.product_state.esperanto.proto.ProductState',
       'DelOverridesValues',
-      pbEncodeDelOverridesValues(['ads']),
+      pbEncodeDelOverridesValues(keys),
     );
     return res !== null;
+  }
+
+  function resolveAdsCoreConnector() {
+    if (state.adsCoreConnector) return state.adsCoreConnector;
+    const mgrs = state.adManagers;
+    if (!mgrs || typeof mgrs !== 'object') return null;
+    const acc =
+      mgrs.adsCoreConnector ||
+      (mgrs.inStreamApi && mgrs.inStreamApi.adsCoreConnector) ||
+      null;
+    if (acc) state.adsCoreConnector = acc;
+    return acc;
   }
 
   function applyReactAdManagers(enableBlock) {
@@ -1394,25 +1503,143 @@
             mgrs.adsCoreConnector.hideHpto();
           }
         } catch {}
+
+        // Standard .disable() ad managers (audio, inStreamApi, billboard, sponsoredPlaylist, etc.)
         for (const key of ['audio', 'billboard', 'leaderboard', 'inStreamApi', 'sponsoredPlaylist', 'vto', 'hpto', 'embeddedAds']) {
           const m = mgrs[key];
           if (m && typeof m.disable === 'function') {
             try {
+              if (typeof m.enable === 'function' && !m.__tempoOrigEnable) {
+                const origEn = m.enable.bind(m);
+                m.__tempoOrigEnable = origEn;
+                m.enable = function tempoBlockedEnable() {
+                  if (prefs.adBlockEnabled) return;
+                  return origEn.apply(this, arguments);
+                };
+              }
               m.disable();
               adBlockRuntime.disabledManagers.add(key);
             } catch {}
           }
         }
+
+        // Spotify 1.3.x specialized ad manager shapes
+        if (mgrs.leaderboard) {
+          try {
+            if (typeof mgrs.leaderboard.enableLeaderboard === 'function' && !mgrs.leaderboard.__tempoOrigEnableLb) {
+              const origLb = mgrs.leaderboard.enableLeaderboard.bind(mgrs.leaderboard);
+              mgrs.leaderboard.__tempoOrigEnableLb = origLb;
+              mgrs.leaderboard.enableLeaderboard = function tempoBlockedEnableLb() {
+                if (prefs.adBlockEnabled) return;
+                return origLb.apply(this, arguments);
+              };
+            }
+            if (typeof mgrs.leaderboard.disableLeaderboard === 'function') {
+              mgrs.leaderboard.disableLeaderboard();
+              adBlockRuntime.disabledManagers.add('leaderboard:fn');
+            }
+            if (typeof mgrs.leaderboard.clearCurrentAd === 'function') {
+              mgrs.leaderboard.clearCurrentAd();
+            }
+            if (typeof mgrs.leaderboard.teardownCurrentAd === 'function') {
+              mgrs.leaderboard.teardownCurrentAd();
+            }
+          } catch {}
+        }
+        if (mgrs.vto && mgrs.vto.manager && typeof mgrs.vto.manager.disable === 'function') {
+          try {
+            if (typeof mgrs.vto.manager.enable === 'function' && !mgrs.vto.manager.__tempoOrigEnable) {
+              const origVto = mgrs.vto.manager.enable.bind(mgrs.vto.manager);
+              mgrs.vto.manager.__tempoOrigEnable = origVto;
+              mgrs.vto.manager.enable = function tempoBlockedVtoEnable() {
+                if (prefs.adBlockEnabled) return;
+                return origVto.apply(this, arguments);
+              };
+            }
+            mgrs.vto.manager.disable();
+            adBlockRuntime.disabledManagers.add('vto:manager');
+          } catch {}
+        }
+        if (
+          mgrs.embeddedAd &&
+          mgrs.embeddedAd.embeddedAdManager &&
+          typeof mgrs.embeddedAd.embeddedAdManager.disable === 'function'
+        ) {
+          try {
+            const em = mgrs.embeddedAd.embeddedAdManager;
+            if (typeof em.enable === 'function' && !em.__tempoOrigEnable) {
+              const origEm = em.enable.bind(em);
+              em.__tempoOrigEnable = origEm;
+              em.enable = function tempoBlockedEmEnable() {
+                if (prefs.adBlockEnabled) return;
+                return origEm.apply(this, arguments);
+              };
+            }
+            em.disable();
+            adBlockRuntime.disabledManagers.add('embeddedAd:manager');
+          } catch {}
+        }
+        if (mgrs.adStateReporter && typeof mgrs.adStateReporter.destroy === 'function') {
+          try {
+            mgrs.adStateReporter.destroy();
+          } catch {}
+        }
+        if (mgrs.home && typeof mgrs.home.fetchHomeAd === 'function' && !mgrs.home.__tempoOrigFetchHomeAd) {
+          try {
+            const orig = mgrs.home.fetchHomeAd.bind(mgrs.home);
+            mgrs.home.__tempoOrigFetchHomeAd = orig;
+            mgrs.home.fetchHomeAd = function tempoBlockedFetchHomeAd() {
+              if (prefs.adBlockEnabled) return Promise.resolve(null);
+              return orig.apply(this, arguments);
+            };
+          } catch {}
+        }
       } else {
         for (const key of Array.from(adBlockRuntime.disabledManagers)) {
-          const m = mgrs[key];
-          if (m && typeof m.enable === 'function') {
-            try {
-              m.enable();
-            } catch {}
-          }
+          try {
+            if (key === 'leaderboard:fn') {
+              if (mgrs.leaderboard && typeof mgrs.leaderboard.enableLeaderboard === 'function') {
+                mgrs.leaderboard.enableLeaderboard();
+              }
+            } else if (key === 'vto:manager') {
+              if (mgrs.vto && mgrs.vto.manager && typeof mgrs.vto.manager.enable === 'function') {
+                mgrs.vto.manager.enable();
+              }
+            } else if (key === 'embeddedAd:manager') {
+              if (
+                mgrs.embeddedAd &&
+                mgrs.embeddedAd.embeddedAdManager &&
+                typeof mgrs.embeddedAd.embeddedAdManager.enable === 'function'
+              ) {
+                mgrs.embeddedAd.embeddedAdManager.enable();
+              }
+            } else {
+              const m = mgrs[key];
+              if (m && typeof m.enable === 'function') m.enable();
+            }
+          } catch {}
           adBlockRuntime.disabledManagers.delete(key);
         }
+      }
+    }
+
+    if (state.homeAds && typeof state.homeAds === 'object') {
+      if (enableBlock) {
+        try {
+          if (typeof state.homeAds.dismiss === 'function') state.homeAds.dismiss();
+          if (typeof state.homeAds.setHomeAd === 'function') state.homeAds.setHomeAd(null);
+          if (
+            typeof state.homeAds.fetchAndSetHomeAd === 'function' &&
+            !state.homeAds.__tempoOrigFetchAndSet
+          ) {
+            const origFetchHome = state.homeAds.fetchAndSetHomeAd.bind(state.homeAds);
+            state.homeAds.__tempoOrigFetchAndSet = origFetchHome;
+            state.homeAds.fetchAndSetHomeAd = function tempoBlockedHomeAd() {
+              if (prefs.adBlockEnabled) return Promise.resolve(null);
+              return origFetchHome.apply(this, arguments);
+            };
+          }
+        } catch {}
       }
     }
 
@@ -1432,39 +1659,201 @@
     if (typeof inner.subValues !== 'function') return;
     adBlockRuntime.productStateSubWired = true;
     try {
-      inner.subValues({ keys: ['ads'] }, (val) => {
+      // Rate-limited direct ProductState re-apply ONLY (never recursively cancels syncAdBlockEngine!)
+      inner.subValues({ keys: ['ab-ad-player-targeting', 'ads'] }, (val) => {
         if (!prefs.adBlockEnabled) return;
-        const adsVal =
-          val && val.pairs && typeof val.pairs === 'object'
-            ? val.pairs.ads
-            : val && typeof val === 'object'
-              ? val.ads
-              : undefined;
-        if (adsVal === '1' || adsVal === true) {
+        const pairs = val && val.pairs && typeof val.pairs === 'object' ? val.pairs : val;
+        if (!pairs || typeof pairs !== 'object') return;
+        const needsReapply = pairs['ab-ad-player-targeting'] === '1';
+        const now = Date.now();
+        if (needsReapply && now - adBlockRuntime.lastPsRetryAt > 30000) {
+          adBlockRuntime.lastPsRetryAt = now;
           window.clearTimeout(adBlockRuntime.reapplyTimer);
           adBlockRuntime.reapplyTimer = window.setTimeout(() => {
-            if (prefs.adBlockEnabled) syncAdBlockEngine();
-          }, 120);
+            if (prefs.adBlockEnabled) applyProductStateAdsOverride(true);
+          }, 250);
         }
       });
     } catch {}
   }
 
   async function clearCoreAdSlots(slotIds) {
-    if (!state.esperantoTransport) return;
-    for (let i = 0; i < slotIds.length; i++) {
-      const slotId = slotIds[i];
-      await esperantoCallSingle(
-        'spotify.ads.esperanto.proto.Slots',
-        'ClearAllAds',
-        pbEncodeClearSlot(slotId),
-      );
-      await esperantoCallSingle(
-        'spotify.ads.esperanto.proto.Slots',
-        'ClearAvailableAds',
-        pbEncodeClearSlot(slotId),
+    const acc = resolveAdsCoreConnector();
+    const hasEsperanto = Boolean(state.esperantoTransport);
+    if (!acc && !hasEsperanto) return;
+
+    const batchSize = 6;
+    for (let i = 0; i < slotIds.length; i += batchSize) {
+      const batch = slotIds.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (slotId) => {
+          if (acc && typeof acc.clearSlot === 'function') {
+            try {
+              await acc.clearSlot(slotId, 'tempo_adblock');
+            } catch {}
+          } else if (hasEsperanto) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Slots',
+              'ClearAllAds',
+              pbEncodeClearSlot(slotId),
+            );
+          }
+          if (acc && typeof acc.clearAvailableAds === 'function') {
+            try {
+              await acc.clearAvailableAds(slotId, 'tempo_adblock');
+            } catch {}
+          } else if (hasEsperanto) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Slots',
+              'ClearAvailableAds',
+              pbEncodeClearSlot(slotId),
+            );
+          }
+        }),
       );
     }
+  }
+
+  function clearAdBlockWatchers() {
+    for (let i = 0; i < adBlockRuntime.sweepTimers.length; i++) {
+      window.clearTimeout(adBlockRuntime.sweepTimers[i]);
+    }
+    adBlockRuntime.sweepTimers = [];
+    if (adBlockRuntime.maintenanceTimer) {
+      window.clearInterval(adBlockRuntime.maintenanceTimer);
+      adBlockRuntime.maintenanceTimer = 0;
+    }
+    if (adBlockRuntime.stateReapplyTimer) {
+      window.clearTimeout(adBlockRuntime.stateReapplyTimer);
+      adBlockRuntime.stateReapplyTimer = 0;
+    }
+    for (let i = 0; i < adBlockRuntime.slotSubscriptions.length; i++) {
+      try {
+        const sub = adBlockRuntime.slotSubscriptions[i];
+        if (sub && typeof sub.cancel === 'function') sub.cancel();
+      } catch {}
+    }
+    adBlockRuntime.slotSubscriptions = [];
+    if (adBlockRuntime.stateSubscription) {
+      try {
+        if (typeof adBlockRuntime.stateSubscription.cancel === 'function') {
+          adBlockRuntime.stateSubscription.cancel();
+        }
+      } catch {}
+      adBlockRuntime.stateSubscription = null;
+    }
+    if (adBlockRuntime.inStreamSubscription) {
+      try {
+        if (typeof adBlockRuntime.inStreamSubscription.cancel === 'function') {
+          adBlockRuntime.inStreamSubscription.cancel();
+        }
+      } catch {}
+      adBlockRuntime.inStreamSubscription = null;
+    }
+  }
+
+  async function applyCoreAdEngineState(disableAds) {
+    const acc = resolveAdsCoreConnector();
+    if (!acc || typeof acc.putState !== 'function') return false;
+    try {
+      await acc.putState('ad_enabled', disableAds ? 'false' : 'true');
+      if (disableAds) {
+        await acc.putState('ad_break_time', '0').catch(() => {});
+        await acc.putState('triggered_ad_duration', '0').catch(() => {});
+        await acc.putState('elapsed_stream_time', '0').catch(() => {});
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function wireReactiveAdWatchers(slotList) {
+    clearAdBlockWatchers();
+    if (!prefs.adBlockEnabled) return;
+
+    const acc = resolveAdsCoreConnector();
+    if (acc) {
+      // 1. Keep native C++ ad_enabled locked to 'false' if Spotify tries to re-enable it
+      if (typeof acc.subscribeToState === 'function') {
+        try {
+          adBlockRuntime.stateSubscription = acc.subscribeToState((ev) => {
+            if (!prefs.adBlockEnabled) return;
+            const st = ev && ev.state ? ev.state : ev;
+            const adEn = st && st.ad_enabled && st.ad_enabled.value;
+            if (adEn === 'true') {
+              window.clearTimeout(adBlockRuntime.stateReapplyTimer);
+              adBlockRuntime.stateReapplyTimer = window.setTimeout(() => {
+                if (prefs.adBlockEnabled) applyCoreAdEngineState(true);
+              }, 150);
+            }
+          });
+        } catch {}
+      }
+
+      // 2. Instantly wipe any ad that arrives in any watched slot before playback can touch it
+      if (typeof acc.subscribeToSlot === 'function') {
+        const watchSet = new Set(WATCHED_AD_SLOTS);
+        for (let i = 0; i < slotList.length; i++) watchSet.add(slotList[i]);
+        for (const slotId of watchSet) {
+          try {
+            const sub = acc.subscribeToSlot(slotId, (ev) => {
+              if (!prefs.adBlockEnabled) return;
+              const slotEv = ev && ev.adSlotEvent ? ev.adSlotEvent : ev;
+              if (slotEv && (slotEv.ad || slotEv.eventType === 0 || slotEv.eventType === 'AVAILABLE')) {
+                adBlockRuntime.clearedSlotAds++;
+                clearCoreAdSlots([slotId]);
+                scheduleAdBlockStatusSync();
+              }
+            });
+            if (sub) adBlockRuntime.slotSubscriptions.push(sub);
+          } catch {}
+        }
+      }
+
+      // 3. Instant audio-ad guard reaction via in-stream ad stream
+      if (typeof acc.subscribeToInStreamAds === 'function') {
+        try {
+          adBlockRuntime.inStreamSubscription = acc.subscribeToInStreamAds((ev) => {
+            if (!prefs.adBlockEnabled || !prefs.audioAdGuardEnabled) return;
+            const ad = ev && (ev.ad || ev.inStreamAd);
+            if (ad && (ad.adId || ad.slot)) {
+              triggerImmediateAudioAdSkip((ad.adId || 'instream'), [ad.slot || 'stream']);
+            }
+          });
+        } catch {}
+      }
+    }
+
+    // 4. Delayed startup sweeps catch startup prefetch ads & late React ad-manager mounts
+    for (const delayMs of [1200, 3500, 7500]) {
+      const tid = window.setTimeout(() => {
+        if (!prefs.adBlockEnabled) return;
+        applyReactAdManagers(true);
+        applyCoreAdEngineState(true);
+        clearCoreAdSlots(slotList);
+      }, delayMs);
+      adBlockRuntime.sweepTimers.push(tid);
+    }
+
+    // 5. Lightweight 60s maintenance heartbeat during active sessions (runs even when minimized)
+    adBlockRuntime.maintenanceTimer = window.setInterval(() => {
+      if (!prefs.adBlockEnabled) return;
+      applyCoreAdEngineState(true);
+      const activeAcc = resolveAdsCoreConnector();
+      if (activeAcc && typeof activeAcc.getSlot === 'function') {
+        Promise.resolve(activeAcc.getSlot('stream'))
+          .then((res) => {
+            const sl = res && res.adSlot ? res.adSlot : res;
+            if (sl && (sl.hasAvailableAds || (Array.isArray(sl.availableAds) && sl.availableAds.length > 0))) {
+              adBlockRuntime.clearedSlotAds += (sl.availableAds && sl.availableAds.length) || 1;
+              clearCoreAdSlots(['stream', 'preroll', 'hpto', 'leaderboard']);
+              scheduleAdBlockStatusSync();
+            }
+          })
+          .catch(() => {});
+      }
+    }, 60000);
   }
 
   async function syncAdBlockEngine() {
@@ -1472,20 +1861,74 @@
     applyVisualPrefs();
 
     if (!prefs.adBlockEnabled) {
+      clearAdBlockWatchers();
       restoreAudioAdGuard();
       applyReactAdManagers(false);
       await applyProductStateAdsOverride(false);
       if (gen !== adBlockRuntime.applyGen) return;
       adBlockRuntime.productStatePatched = false;
 
-      if (state.esperantoTransport && adBlockRuntime.originalSlotEnabled.size > 0) {
-        for (const [slotId, wasEnabled] of adBlockRuntime.originalSlotEnabled.entries()) {
+      await applyCoreAdEngineState(false);
+      if (gen !== adBlockRuntime.applyGen) return;
+      adBlockRuntime.adEngineDisabled = false;
+
+      const allRestoreSlots = Array.from(
+        new Set([...FALLBACK_AD_SLOTS, ...adBlockRuntime.originalSlotSettings.keys()]),
+      );
+      const acc = resolveAdsCoreConnector();
+      if (acc && typeof acc.updateAdServerEndpoint === 'function') {
+        try {
+          await acc.updateAdServerEndpoint(allRestoreSlots, '');
+        } catch {}
+      } else if (state.esperantoTransport) {
+        await esperantoCallSingle(
+          'spotify.ads.esperanto.proto.Settings',
+          'updateAdServerEndpoint',
+          pbEncodeUpdateAdServerEndpoint(allRestoreSlots, ''),
+        );
+      }
+      if (acc && typeof acc.updateAdStateEndpoint === 'function') {
+        try {
+          await acc.updateAdStateEndpoint('');
+        } catch {}
+      } else if (state.esperantoTransport) {
+        await esperantoCallSingle(
+          'spotify.ads.esperanto.proto.Settings',
+          'updateAdStateEndpoint',
+          pbEncodeUpdateAdStateEndpoint(''),
+        );
+      }
+      adBlockRuntime.endpointsBlocked = false;
+
+      if (state.esperantoTransport && adBlockRuntime.originalSlotSettings.size > 0) {
+        for (const [slotId, orig] of adBlockRuntime.originalSlotSettings.entries()) {
           if (gen !== adBlockRuntime.applyGen) return;
-          if (wasEnabled) {
+          if (orig.enabled) {
             await esperantoCallSingle(
               'spotify.ads.esperanto.proto.Settings',
               'updateSlotEnabled',
               pbEncodeUpdateSlotEnabled(slotId, true),
+            );
+          }
+          if (typeof orig.stream === 'number' && orig.stream > 0) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateStreamTimeInterval',
+              pbEncodeUpdateTimeInterval(slotId, Math.max(1, Math.round(orig.stream / 1000))),
+            );
+          }
+          if (typeof orig.expiry === 'number' && orig.expiry > 0) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateExpiryTimeInterval',
+              pbEncodeUpdateTimeInterval(slotId, Math.max(1, Math.round(orig.expiry / 1000))),
+            );
+          }
+          if (typeof orig.display === 'number' && orig.display > 0) {
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateDisplayTimeInterval',
+              pbEncodeUpdateTimeInterval(slotId, Math.max(1, Math.round(orig.display / 1000))),
             );
           }
         }
@@ -1498,12 +1941,27 @@
     silenceDomAdCards();
     applyReactAdManagers(true);
 
-    const psOk = await applyProductStateAdsOverride(true);
+    // Run ProductState override concurrently so slow cold-boot ProductState RPCs
+    // never delay local C++ Ads Core shutdown (putState, endpoints, intervals, clearSlot).
+    applyProductStateAdsOverride(true)
+      .then((psOk) => {
+        if (gen !== adBlockRuntime.applyGen || !prefs.adBlockEnabled) return;
+        if (psOk) {
+          adBlockRuntime.productStatePatched = true;
+          scheduleAdBlockStatusSync();
+        }
+      })
+      .catch(() => {});
+
+    const coreStateOk = await applyCoreAdEngineState(true);
     if (gen !== adBlockRuntime.applyGen) return;
-    if (psOk) adBlockRuntime.productStatePatched = true;
+    if (coreStateOk) adBlockRuntime.adEngineDisabled = true;
+
+    const discoveredSlots = new Set();
+    const streamIntervalSlots = new Set(['stream']);
+    const displayIntervalSlots = new Set(['leaderboard']);
 
     if (state.esperantoTransport) {
-      const slotSet = new Set(FALLBACK_AD_SLOTS);
       const settingsRes = await esperantoCallSingle(
         'spotify.ads.esperanto.proto.Settings',
         'getAllSlotSettings',
@@ -1514,10 +1972,17 @@
         const entries = pbDecodeGetSlotSettingsResponse(settingsRes);
         for (let i = 0; i < entries.length; i++) {
           const entry = entries[i];
-          if (!adBlockRuntime.originalSlotEnabled.has(entry.id)) {
-            adBlockRuntime.originalSlotEnabled.set(entry.id, entry.enabled);
+          if (!adBlockRuntime.originalSlotSettings.has(entry.id)) {
+            adBlockRuntime.originalSlotSettings.set(entry.id, {
+              enabled: entry.enabled,
+              display: entry.display,
+              expiry: entry.expiry,
+              stream: entry.stream,
+            });
           }
-          slotSet.add(entry.id);
+          discoveredSlots.add(entry.id);
+          if (typeof entry.stream === 'number' && entry.stream > 0) streamIntervalSlots.add(entry.id);
+          if (typeof entry.display === 'number' && entry.display > 0) displayIntervalSlots.add(entry.id);
         }
       }
 
@@ -1530,35 +1995,99 @@
       if (slotsRes) {
         const activeSlots = pbDecodeGetSlotsResponse(slotsRes);
         for (let i = 0; i < activeSlots.length; i++) {
-          slotSet.add(activeSlots[i]);
+          discoveredSlots.add(activeSlots[i]);
         }
       }
 
-      for (const slotId of slotSet) {
-        if (gen !== adBlockRuntime.applyGen) return;
-        const upd = await esperantoCallSingle(
+      // Use real discovered slots when available (avoids stalling on nonexistent legacy IDs);
+      // always include 'stream' & fallback list if Settings returned empty.
+      const slotSet =
+        discoveredSlots.size > 0
+          ? new Set(['stream', ...discoveredSlots])
+          : new Set(FALLBACK_AD_SLOTS);
+      const allSlots = Array.from(slotSet);
+      const acc = resolveAdsCoreConnector();
+
+      // 1. Neutralize ad server & state endpoints so C++ core cannot fetch new ads
+      let epBlocked = false;
+      if (acc && typeof acc.updateAdServerEndpoint === 'function') {
+        try {
+          await acc.updateAdServerEndpoint(allSlots, BLOCKED_AD_ENDPOINT);
+          epBlocked = true;
+        } catch {}
+      }
+      if (!epBlocked) {
+        const epRes = await esperantoCallSingle(
           'spotify.ads.esperanto.proto.Settings',
-          'updateSlotEnabled',
-          pbEncodeUpdateSlotEnabled(slotId, false),
+          'updateAdServerEndpoint',
+          pbEncodeUpdateAdServerEndpoint(allSlots, BLOCKED_AD_ENDPOINT),
         );
-        if (upd !== null) {
-          adBlockRuntime.disabledSlotIds.add(slotId);
-        }
+        if (epRes !== null) epBlocked = true;
+      }
+      if (acc && typeof acc.updateAdStateEndpoint === 'function') {
+        try {
+          await acc.updateAdStateEndpoint(BLOCKED_AD_ENDPOINT);
+        } catch {}
+      } else {
         await esperantoCallSingle(
-          'spotify.ads.esperanto.proto.Slots',
-          'ClearAllAds',
-          pbEncodeClearSlot(slotId),
-        );
-        await esperantoCallSingle(
-          'spotify.ads.esperanto.proto.Slots',
-          'ClearAvailableAds',
-          pbEncodeClearSlot(slotId),
+          'spotify.ads.esperanto.proto.Settings',
+          'updateAdStateEndpoint',
+          pbEncodeUpdateAdStateEndpoint(BLOCKED_AD_ENDPOINT),
         );
       }
+      if (gen !== adBlockRuntime.applyGen) return;
+      adBlockRuntime.endpointsBlocked = epBlocked;
+
+      // 2. Push stream ad-break interval to 1000 days, zero expiry/display intervals, and disable slots
+      const batchSize = 6;
+      for (let i = 0; i < allSlots.length; i += batchSize) {
+        if (gen !== adBlockRuntime.applyGen) return;
+        const batch = allSlots.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (slotId) => {
+            const upd = await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateSlotEnabled',
+              pbEncodeUpdateSlotEnabled(slotId, false),
+            );
+            if (upd !== null) {
+              adBlockRuntime.disabledSlotIds.add(slotId);
+            }
+            if (streamIntervalSlots.has(slotId)) {
+              await esperantoCallSingle(
+                'spotify.ads.esperanto.proto.Settings',
+                'updateStreamTimeInterval',
+                pbEncodeUpdateTimeInterval(slotId, BLOCKED_STREAM_INTERVAL_SEC),
+              );
+            }
+            await esperantoCallSingle(
+              'spotify.ads.esperanto.proto.Settings',
+              'updateExpiryTimeInterval',
+              pbEncodeUpdateTimeInterval(slotId, 0),
+            );
+            if (displayIntervalSlots.has(slotId)) {
+              await esperantoCallSingle(
+                'spotify.ads.esperanto.proto.Settings',
+                'updateDisplayTimeInterval',
+                pbEncodeUpdateTimeInterval(slotId, 0),
+              );
+            }
+          }),
+        );
+      }
+      if (gen !== adBlockRuntime.applyGen) return;
+      scheduleAdBlockStatusSync();
+
+      // 3. Wipe every preloaded ad across all slots
+      await clearCoreAdSlots(allSlots);
+      if (gen !== adBlockRuntime.applyGen) return;
+
+      // 4. Arm reactive slot/state/in-stream watchers & startup follow-up sweeps
+      wireReactiveAdWatchers(allSlots);
     }
 
     if (gen === adBlockRuntime.applyGen) {
-      scheduleAdBlockStatusSync();
+      updateAdBlockDialogStatus();
     }
   }
 
@@ -1579,6 +2108,10 @@
   function readNativeMuted() {
     try {
       const pb = state.playbackApi;
+      if (pb && typeof pb.getMuteHelper === 'function') {
+        const mh = pb.getMuteHelper();
+        if (mh && typeof mh.isMuted === 'function') return Boolean(mh.isMuted());
+      }
       if (pb && typeof pb.getMuted === 'function') return Boolean(pb.getMuted());
       if (pb && typeof pb.isMuted === 'function') return Boolean(pb.isMuted());
     } catch {}
@@ -1596,6 +2129,23 @@
     const pb = state.playbackApi;
     if (pb) {
       try {
+        if (typeof pb.getMuteHelper === 'function') {
+          const mh = pb.getMuteHelper();
+          if (mh) {
+            if (typeof mh.setMuted === 'function') {
+              Promise.resolve(mh.setMuted(Boolean(muted))).catch(() => {});
+              return true;
+            }
+            if (muted && typeof mh.mute === 'function') {
+              Promise.resolve(mh.mute()).catch(() => {});
+              return true;
+            }
+            if (!muted && typeof mh.unmute === 'function') {
+              Promise.resolve(mh.unmute()).catch(() => {});
+              return true;
+            }
+          }
+        }
         if (typeof pb.setMuted === 'function') {
           pb.setMuted(Boolean(muted));
           return true;
@@ -1607,6 +2157,22 @@
         if (!muted && typeof pb.unmute === 'function') {
           pb.unmute();
           return true;
+        }
+        if (typeof pb.setVolume === 'function') {
+          if (muted) {
+            if (adAudioGuard.prevVolume < 0 && typeof pb.getVolume === 'function') {
+              const curV = pb.getVolume();
+              if (typeof curV === 'number' && Number.isFinite(curV)) adAudioGuard.prevVolume = curV;
+            }
+            Promise.resolve(pb.setVolume(0)).catch(() => {});
+            return true;
+          }
+          if (adAudioGuard.prevVolume >= 0) {
+            const restoreV = adAudioGuard.prevVolume;
+            adAudioGuard.prevVolume = -1;
+            Promise.resolve(pb.setVolume(restoreV)).catch(() => {});
+            return true;
+          }
         }
       } catch {}
     }
@@ -1623,9 +2189,74 @@
   }
 
   function restoreAudioAdGuard() {
+    if (adAudioGuard.verifyUnmuteTimer) {
+      window.clearTimeout(adAudioGuard.verifyUnmuteTimer);
+      adAudioGuard.verifyUnmuteTimer = 0;
+    }
     if (!adAudioGuard.mutedByGuard) return;
     adAudioGuard.mutedByGuard = false;
     setNativeMuted(adAudioGuard.prevMuted);
+  }
+
+  function triggerImmediateAudioAdSkip(adId, slotsToClear) {
+    if (adId !== adAudioGuard.lastAdId) {
+      adAudioGuard.lastAdId = adId;
+      adAudioGuard.skipAttemptsForAd = 0;
+      adBlockRuntime.handledAudioAds++;
+      scheduleAdBlockStatusSync();
+    }
+
+    if (!adAudioGuard.mutedByGuard) {
+      adAudioGuard.prevMuted = readNativeMuted();
+      adAudioGuard.mutedByGuard = true;
+    }
+    setNativeMuted(true);
+
+    clearCoreAdSlots(slotsToClear || ['stream', 'preroll']);
+
+    // Safety check: if trigger fired from an in-stream ad event without actually entering an ad state,
+    // never leave playback muted.
+    window.clearTimeout(adAudioGuard.verifyUnmuteTimer);
+    adAudioGuard.verifyUnmuteTimer = window.setTimeout(() => {
+      if (!adAudioGuard.mutedByGuard) return;
+      try {
+        const st =
+          state.playerApi && typeof state.playerApi.getState === 'function'
+            ? state.playerApi.getState()
+            : null;
+        if (st && !isAdPlayerState(st)) {
+          restoreAudioAdGuard();
+        }
+      } catch {}
+    }, 1500);
+
+    const now = Date.now();
+    if (adAudioGuard.skipAttemptsForAd < 3 && now - adAudioGuard.lastSkipAt >= 900) {
+      adAudioGuard.lastSkipAt = now;
+      adAudioGuard.skipAttemptsForAd++;
+      // 1. Native C++ Ads Core skipNext (bypasses skippable: false on free-tier ads!)
+      const acc = resolveAdsCoreConnector();
+      if (acc && typeof acc.skipToNext === 'function') {
+        try {
+          Promise.resolve(acc.skipToNext()).catch(() => {});
+        } catch {}
+      }
+      if (
+        state.adManagers &&
+        state.adManagers.inStreamApi &&
+        typeof state.adManagers.inStreamApi.skipToNext === 'function'
+      ) {
+        try {
+          Promise.resolve(state.adManagers.inStreamApi.skipToNext()).catch(() => {});
+        } catch {}
+      }
+      // 2. Fallback PlayerAPI skipToNext
+      if (state.playerApi && typeof state.playerApi.skipToNext === 'function') {
+        try {
+          Promise.resolve(state.playerApi.skipToNext()).catch(() => {});
+        } catch {}
+      }
+    }
   }
 
   function handlePlayerAdState(st) {
@@ -1640,34 +2271,7 @@
     }
 
     const adId = (st.item && (st.item.uid || st.item.uri)) || 'ad';
-    if (adId !== adAudioGuard.lastAdId) {
-      adAudioGuard.lastAdId = adId;
-      adAudioGuard.skipAttemptsForAd = 0;
-      adBlockRuntime.handledAudioAds++;
-      scheduleAdBlockStatusSync();
-    }
-
-    if (!adAudioGuard.mutedByGuard) {
-      adAudioGuard.prevMuted = readNativeMuted();
-      adAudioGuard.mutedByGuard = true;
-    }
-    setNativeMuted(true);
-
-    clearCoreAdSlots(['audio', 'stream', 'midroll-watch-feed']);
-
-    const now = Date.now();
-    if (
-      state.playerApi &&
-      typeof state.playerApi.skipToNext === 'function' &&
-      adAudioGuard.skipAttemptsForAd < 2 &&
-      now - adAudioGuard.lastSkipAt >= 1800
-    ) {
-      adAudioGuard.lastSkipAt = now;
-      adAudioGuard.skipAttemptsForAd++;
-      try {
-        Promise.resolve(state.playerApi.skipToNext()).catch(() => {});
-      } catch {}
-    }
+    triggerImmediateAudioAdSkip(adId, ['stream', 'preroll']);
   }
 
   function returnToYouTubeMusic() {
@@ -1696,7 +2300,8 @@
       state.nativeApi &&
       state.historyApi &&
       state.productStateApi &&
-      state.esperantoTransport
+      state.esperantoTransport &&
+      state.adManagers
     ) {
       return true;
     }
@@ -1710,9 +2315,11 @@
     let foundQuality = state.qualityApi;
     let foundPlatform = null;
     let foundHistory = state.historyApi;
-    let adApisDiscovered = false;
+    let coreAdApisDiscovered = false;
+    let psApiDiscovered = false;
+    let reactAdUiDiscovered = false;
 
-    while (cur && steps++ < 900) {
+    while (cur && steps++ < 1200) {
       const val = cur.memoizedProps && cur.memoizedProps.value;
       if (val && typeof val === 'object' && !seen.has(val)) {
         seen.add(val);
@@ -1730,16 +2337,21 @@
         ) {
           foundHistory = val.history;
         }
+        if (!state.homeAds && val.homeAds && typeof val.homeAds === 'object') {
+          state.homeAds = val.homeAds;
+          reactAdUiDiscovered = true;
+        }
         if (
           !state.adManagers &&
-          (val.leaderboard || val.inStreamApi || val.adsCoreConnector || val.embeddedAds)
+          (val.adsAPI || val.leaderboard || val.inStreamApi || val.adsCoreConnector || val.embeddedAds)
         ) {
-          state.adManagers = val;
-          adApisDiscovered = true;
+          state.adManagers = val.adsAPI || val;
+          resolveAdsCoreConnector();
+          coreAdApisDiscovered = true;
         }
         if (!state.reduxStore && val.store && typeof val.store.dispatch === 'function') {
           state.reduxStore = val.store;
-          adApisDiscovered = true;
+          reactAdUiDiscovered = true;
         }
       }
       cur = cur.return;
@@ -1778,7 +2390,14 @@
               if (psApi) {
                 state.productStateApi = psApi;
                 wireProductStateReenforcer(psApi);
-                adApisDiscovered = true;
+                psApiDiscovered = true;
+              }
+            } else if (!state.adManagers && name === 'Symbol(AdManagers)') {
+              const mgrs = reg.resolve(sym);
+              if (mgrs) {
+                state.adManagers = mgrs;
+                resolveAdsCoreConnector();
+                coreAdApisDiscovered = true;
               }
             } else if (!foundHistory && name === 'Symbol(History)') {
               const hist = reg.resolve(sym);
@@ -1789,9 +2408,17 @@
               const transport = reg.resolve(sym);
               if (transport) {
                 state.esperantoTransport = transport;
-                adApisDiscovered = true;
+                coreAdApisDiscovered = true;
               }
             }
+          }
+        }
+        if (!state.adManagers && typeof foundPlatform.getAdManagers === 'function') {
+          const mgrs = foundPlatform.getAdManagers();
+          if (mgrs) {
+            state.adManagers = mgrs;
+            resolveAdsCoreConnector();
+            coreAdApisDiscovered = true;
           }
         }
         if (!foundHistory && typeof foundPlatform.getHistory === 'function') {
@@ -1808,8 +2435,22 @@
       wireHistoryApi(foundHistory);
     }
 
-    if (adApisDiscovered && prefs.adBlockEnabled) {
-      syncAdBlockEngine();
+    if (prefs.adBlockEnabled) {
+      if (coreAdApisDiscovered) {
+        syncAdBlockEngine();
+      } else {
+        if (reactAdUiDiscovered) applyReactAdManagers(true);
+        if (psApiDiscovered) {
+          applyProductStateAdsOverride(true)
+            .then((psOk) => {
+              if (psOk && prefs.adBlockEnabled) {
+                adBlockRuntime.productStatePatched = true;
+                scheduleAdBlockStatusSync();
+              }
+            })
+            .catch(() => {});
+        }
+      }
     }
 
     return Boolean(state.qualityApi);
@@ -2184,10 +2825,15 @@
 
     const parts = [];
     if (adBlockRuntime.disabledSlotIds.size > 0) {
-      parts.push(`Vypnuté sloty: ${adBlockRuntime.disabledSlotIds.size}`);
+      parts.push(`Sloty: ${adBlockRuntime.disabledSlotIds.size}`);
     }
-    if (adBlockRuntime.productStatePatched) {
+    if (adBlockRuntime.adEngineDisabled || adBlockRuntime.endpointsBlocked) {
+      parts.push('Ad Engine vypnut');
+    } else if (adBlockRuntime.productStatePatched) {
       parts.push('ProductState');
+    }
+    if (adBlockRuntime.clearedSlotAds > 0) {
+      parts.push(`Vyčištěno reklam: ${adBlockRuntime.clearedSlotAds}`);
     }
     parts.push(`Zablokováno požadavků: ${adBlockRuntime.blockedRequests}`);
     if (adBlockRuntime.handledAudioAds > 0) {
@@ -5710,8 +6356,29 @@
     return null;
   }
 
+  let hiddenAdDiscoveryQueued = false;
   const observer = new MutationObserver(() => {
-    if (document.hidden || observerCheckFrame) return;
+    if (document.hidden) {
+      // Spotify launches hidden while Tempo embeds its window; never delay ad-engine
+      // API discovery behind visibilitychange or background-throttled timers.
+      if (
+        !hiddenAdDiscoveryQueued &&
+        apiDiscoveryAttempts < 40 &&
+        (!state.esperantoTransport || !state.productStateApi || !state.adManagers)
+      ) {
+        hiddenAdDiscoveryQueued = true;
+        Promise.resolve().then(() => {
+          hiddenAdDiscoveryQueued = false;
+          const bar = document.querySelector('[data-testid="now-playing-bar"]');
+          if (bar) {
+            apiDiscoveryAttempts++;
+            discoverSpotifyApis(bar);
+          }
+        });
+      }
+      return;
+    }
+    if (observerCheckFrame) return;
     observerCheckFrame = requestAnimationFrame(() => {
       observerCheckFrame = 0;
       if (
@@ -5731,7 +6398,8 @@
           : document.querySelector('[data-testid="now-playing-bar"]');
       const home = document.querySelector('[data-testid="home-button"]');
       const needsCoreAdApis =
-        apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
+        apiDiscoveryAttempts < 40 &&
+        (!state.esperantoTransport || !state.productStateApi || !state.adManagers);
       if (
         !bar ||
         !ambientWrap.isConnected ||
@@ -5765,7 +6433,8 @@
       document.querySelector('.Root__top-container') ||
       document.querySelector('#main > div > div');
     const needsCoreAdApis =
-      apiDiscoveryAttempts < 40 && (!state.esperantoTransport || !state.productStateApi);
+      apiDiscoveryAttempts < 40 &&
+      (!state.esperantoTransport || !state.productStateApi || !state.adManagers);
     const readyForNarrow =
       Boolean(bar && bar.isConnected) &&
       Boolean(navRoot && navRoot.isConnected) &&
@@ -5858,6 +6527,7 @@
           state.lifecycleApi &&
           state.productStateApi &&
           state.esperantoTransport &&
+          state.adManagers &&
           qualityBtn.isConnected &&
           !ytmButton.hasAttribute('data-floating');
         if (!ready && retries < 42) {
