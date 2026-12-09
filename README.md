@@ -1,6 +1,6 @@
 # Tempo Desktop
 
-**Version `0.0.5` (`v0.0.5`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
+**Version `0.0.6` (`v0.0.6`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
 
 > [!IMPORTANT]
 > **Disclaimer:** This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or connected to Google LLC, YouTube, or Spotify AB. Product names, logos, and trademarks belong to their respective owners and are used for identification purposes only. You use this software at your own risk.
@@ -12,9 +12,28 @@
 - **Custom Player Layout:** Centered playback bar with smooth drag-and-scrub progress slider, horizontal volume slider, **Song / Video** capsule switcher, draggable + click-to-play queue ordering, and segmented sidebar navigation slider.
 - **Built-in Native Spotify Mode:** Switch between YouTube Music and the native Windows Spotify desktop app inside the same window from the left sidebar using a 100% isolated Tempo runtime and private cache (never modifying your installed Spotify), unloading YouTube Music while Spotify is active to save RAM and automatically restoring the last used mode on startup.
 - **Synced Lyrics:** Preconfigured with **LRCLib** (default) and **YTMusic** providers, with lazy on-demand romanization.
-- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.5`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
+- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.6`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
 
 ---
+
+## What's New in Version 0.0.6
+
+- **Integrated Top-Bar Window Controls & Seamless Window Dragging (Spotify Mode):**
+  - Integrated Tempo Desktop's native Windows minimize, maximize, and close controls directly into Spotify's `64px` top navigation bar — removing the extra black strip above the header.
+  - Fixed dragging and double-click maximize/restore from Spotify's top header bar so dragging always moves Tempo's outer window smoothly — including directly from a maximized state without having to unmaximize first.
+- **Overhauled Spotify Ad-Blocker (`1.3.12+`):**
+  - Updated ad interception and audio/banner blocking to work reliably with Spotify Desktop `1.3.12+` (Esperanto, ProductState, AdManagers, and DOM ad-card filtering).
+- **180 Hz Native GPU Scrolling, Zero Pop-In & Faster Navigation:**
+  - Restored Chromium's multi-threaded GPU compositor scrolling with zero global non-passive `wheel` listeners for buttery 180 Hz scrolling without frame jumps.
+  - Eliminated fast-scroll shelf and cover-art pop-in in both Spotify and YouTube Music (disabled off-screen `content-visibility` skipping, promoted lazy covers to eager decoding, and removed the 250ms cover fade-in delay).
+  - Sped up artist/playlist loads and interactions across both modes via in-place preload pruning (zero `contextBridge` cloning), narrowed `MutationObserver`s, `<link rel="preconnect">` hints, and a zero-clone Pathfinder fetch fast-path.
+- **180 FPS Real-Time Spotify Volume Slider:**
+  - Eliminated severe volume-slider drag stutter caused by Spotify's per-pixel `<svg id="volume-icon">` React remounts and global `:has()` style invalidation — dropping drag frame time from `77.8 ms` (~13 FPS) to **`5.6 ms` (180 FPS)** with real-time 40 Hz audio updates, zero-layout GPU tooltips, accurate ±5 % wheel stepping, and zero `:has()` CSS selectors left in Tempo's Spotify stylesheet.
+- **Clean Mount-Triggered Page & Return-to-Home Animations (Spotify & YouTube Music):**
+  - Added restrained GPU-composited entrance animations when opening Artist, Playlist, Album, Mix, and Search pages (including same-node phase replay across consecutive artist pages) plus a clean staggered cascade when returning to Home.
+- **Lower RAM Footprint (~43 % Less Private Working Set):**
+  - Added selective cold-process working-set trimming for Spotify helper processes (`browser`, `CdmServiceBroker`, `NetworkService`, `StorageService`, `crashpad`) while keeping active `renderer`, `gpu-process`, and `audio` 100 % hot in RAM so scrolling and playback never stutter.
+  - Deferred YouTube Music main plugins and YTM preconnect sockets when starting in Spotify mode, cleared 400+ permanently promoted idle `will-change` GPU layers, added quiet idle V8 GC, and tuned Electron/CEF heap and cache budgets (`~810 MB → 460 MB` Private WS; `1,271 MB → 710 MB` total Working Set).
 
 ## What's New in Version 0.0.5
 
@@ -63,8 +82,8 @@
 
 Depending on the release format in **Releases**, choose one of the following:
 
-- **`Tempo-Desktop-Portable-0.0.5-x64.exe`** — Single standalone executable that launches directly without installation.
-- **`Tempo-Desktop-Setup-0.0.5-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
+- **`Tempo-Desktop-Portable-0.0.6-x64.exe`** — Single standalone executable that launches directly without installation.
+- **`Tempo-Desktop-Setup-0.0.6-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
 - **`Tempo-Desktop-win-x64.zip`** — Portable archive; extract the entire folder and run `Tempo Desktop.exe`.
 
 > [!NOTE]
@@ -90,8 +109,8 @@ pnpm typecheck
 pnpm dist:win:dir
 
 # Single executables for GitHub Releases -> pack/
-pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.5-x64.exe
-pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.5-x64.exe
+pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.6-x64.exe
+pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.6-x64.exe
 pnpm dist:win             # -> both installer and portable executables
 ```
 
