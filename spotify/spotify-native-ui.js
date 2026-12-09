@@ -4814,6 +4814,17 @@
       will-change: auto !important;
     }
 
+    /* Release Spotify's 400+ permanently promoted idle will-change GPU layers
+       (buttons & cards still promote seamlessly on hover/transform transitions) */
+    main [data-testid="play-button"],
+    main [data-testid="more-button"],
+    main [data-testid="add-button"],
+    main [data-testid="big-card-toggle-preview-button"],
+    main [data-testid="carousel-scroller"],
+    main [data-encore-id="card"] div {
+      will-change: auto !important;
+    }
+
     /* Isolate style recalcs inside artist sections, browse shelves, and shortcut tiles
        (use contain: style only — avoid contain: layout so virtualizer offsetParent stays native) */
     html:not([data-tempo-anim="off"]) main section[data-testid="component-shelf"],
@@ -7131,6 +7142,7 @@
     pendingNavDir = 0;
     pendingNavDirAt = 0;
     armSameNodePageReveal(navDir);
+    scheduleIdleGc(15000, false);
   }
 
   function promoteExistingLazyImages() {
@@ -7204,6 +7216,46 @@
   let observedRightSidebarEl = null;
   let observedTopContainerEl = null;
   let hiddenGcTimer = 0;
+  let idleGcTimer = 0;
+  let lastIdleGcAt = 0;
+  let lastInputActivityAt = 0;
+
+  const markUserActivity = () => {
+    lastInputActivityAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  };
+  document.addEventListener('pointerdown', markUserActivity, { capture: true, passive: true });
+  document.addEventListener('keydown', markUserActivity, { capture: true, passive: true });
+
+  function runQuietIdleGc(forceAfterBoot) {
+    if (typeof window.gc !== 'function') return;
+    if (volDrag.active || activeScrubEl) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!forceAfterBoot) {
+      if (now - lastIdleGcAt < 60000) return;
+      if (lastInputActivityAt > 0 && now - lastInputActivityAt < 5000) return;
+      const mem = performance && performance.memory;
+      if (mem && typeof mem.usedJSHeapSize === 'number' && mem.usedJSHeapSize < 110 * 1024 * 1024) {
+        return;
+      }
+    }
+    lastIdleGcAt = now;
+    try {
+      window.gc();
+    } catch {}
+  }
+
+  function scheduleIdleGc(delayMs, forceAfterBoot) {
+    if (typeof window.gc !== 'function') return;
+    window.clearTimeout(idleGcTimer);
+    idleGcTimer = window.setTimeout(() => {
+      idleGcTimer = 0;
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => runQuietIdleGc(forceAfterBoot), { timeout: 2500 });
+      } else {
+        runQuietIdleGc(forceAfterBoot);
+      }
+    }, delayMs);
+  }
 
   function trimSpotifyUiMemory() {
     if (ambientState.canvas) {
@@ -7508,6 +7560,8 @@
       }, delayMs);
     };
     scheduleNextRetry();
+    // Reclaim one-time cold startup V8 garbage once the Home feed has settled.
+    scheduleIdleGc(6500, true);
   }
 
   document.addEventListener('visibilitychange', () => {

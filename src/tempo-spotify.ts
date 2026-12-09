@@ -7,7 +7,7 @@ import { app, dialog, shell, type BrowserWindow } from 'electron';
 
 import * as config from '@/config';
 import { syncWindowIconForMode } from '@/tempo-app-icon';
-import { reclaimAppMemory } from '@/tempo-memory';
+import { preconnectYouTubeMusic, reclaimAppMemory } from '@/tempo-memory';
 import { refreshTrayIcon } from '@/tray';
 
 const SPOTIFY_DOWNLOAD_URL = 'https://www.spotify.com/cz/download/windows/';
@@ -223,7 +223,11 @@ function installSpotifyButtons(icon: string) {
   });
 }
 
-export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
+export function setupSpotifyMode(
+  win: BrowserWindow,
+  useInlineMenu: boolean,
+  onEnsureYtmReady?: () => Promise<void>,
+) {
   if (!isSpotifyModeSupported()) return;
 
   const hostDir = path.join(getAssetsDir(), 'spotify-host');
@@ -256,6 +260,29 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
   let restartPending = false;
   let previousMute = false;
   let isClosing = false;
+  let postReadyElectronTrimTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPostReadyElectronTrim = () => {
+    if (postReadyElectronTrimTimer) {
+      clearTimeout(postReadyElectronTrimTimer);
+      postReadyElectronTrimTimer = null;
+    }
+  };
+
+  const schedulePostReadyElectronTrim = () => {
+    clearPostReadyElectronTrim();
+    postReadyElectronTrimTimer = setTimeout(() => {
+      postReadyElectronTrimTimer = null;
+      if (
+        inSpotifyMode &&
+        !win.isDestroyed() &&
+        !contents.isDestroyed() &&
+        isBackdrop(contents.getURL())
+      ) {
+        reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: true });
+      }
+    }, 4500);
+  };
 
   const computeMissingStatus = (): 'store' | 'missing' =>
     isMicrosoftStoreSpotifyInstalled() ? 'store' : 'missing';
@@ -385,6 +412,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
   const exitToYouTubeMusic = (failed: boolean) => {
     inSpotifyMode = false;
     restartPending = false;
+    clearPostReadyElectronTrim();
 
     if (isClosing || win.isDestroyed() || contents.isDestroyed()) return;
     config.set('options.lastMode', 'youtube-music');
@@ -401,7 +429,15 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
         ? lastMusicUrl
         : config.defaultConfig.url;
     if (!isMusic(contents.getURL())) {
-      contents.loadURL(targetUrl).catch(console.error);
+      preconnectYouTubeMusic();
+      const readyPromise = onEnsureYtmReady ? onEnsureYtmReady() : Promise.resolve();
+      readyPromise
+        .catch(console.error)
+        .finally(() => {
+          if (!isClosing && !win.isDestroyed() && !contents.isDestroyed() && !inSpotifyMode) {
+            contents.loadURL(targetUrl).catch(console.error);
+          }
+        });
     } else {
       showSpotifyBackdrop(false);
     }
@@ -497,6 +533,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
         stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
         if (line === 'native:ready') {
           updateState({ nativeAvailable: true, status: 'ready' });
+          schedulePostReadyElectronTrim();
         } else if (line === 'native:store') {
           updateState({ nativeAvailable: false, status: 'store' });
         } else if (line === 'native:missing') {
@@ -605,6 +642,7 @@ export function setupSpotifyMode(win: BrowserWindow, useInlineMenu: boolean) {
 
   win.once('closed', () => {
     isClosing = true;
+    clearPostReadyElectronTrim();
     activeNativeRestarter = null;
     app.off('before-quit', markClosingOnQuit);
     closeCurrentHost();

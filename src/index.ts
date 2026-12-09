@@ -367,6 +367,17 @@ function initTheme(win: BrowserWindow) {
   });
 }
 
+let mainPluginsLoadedPromise: Promise<void> | null = null;
+const ensureMainPluginsLoaded = (win: BrowserWindow) => {
+  if (!mainPluginsLoadedPromise) {
+    mainPluginsLoadedPromise = loadAllMainPlugins(win).catch((err) => {
+      mainPluginsLoadedPromise = null;
+      console.error(err);
+    });
+  }
+  return mainPluginsLoadedPromise;
+};
+
 let menuInitPromise: Promise<void> | null = null;
 const ensureMenuReady = (win: BrowserWindow) => {
   if (!menuInitPromise) {
@@ -444,10 +455,10 @@ function createMainWindow(autoLoad = true) {
   applyWindowIcon(win);
 
   initHook(win);
-  setupMemoryManagement(win);
+  setupMemoryManagement(win, { startingInSpotify });
   setupMiniMode(win, useInlineMenu);
   setupTempoSettings(win, () => ensureMenuReady(win));
-  setupSpotifyMode(win, useInlineMenu);
+  setupSpotifyMode(win, useInlineMenu, () => ensureMainPluginsLoaded(win));
   initTheme(win);
 
   if (windowPosition) {
@@ -826,10 +837,13 @@ app.whenReady().then(async () => {
   mainWindow = win;
   setupProtocolHandler(mainWindow);
 
-  // Load i18n and main plugins (IPC handlers, webRequest hooks) before loadURL
-  // while the window is already visible and preconnect sockets are warming up.
+  // Load i18n, and only initialize YouTube Music main plugins immediately when
+  // starting in YouTube Music mode (in Spotify mode they load on-demand if the
+  // user switches back, saving Electron main-process RAM).
   await i18nReady;
-  await loadAllMainPlugins(mainWindow);
+  if (!shouldStartInSpotifyMode()) {
+    await ensureMainPluginsLoaded(mainWindow);
+  }
   if (!mainWindow.isDestroyed()) {
     mainWindow.webContents.loadURL(urlToLoad);
     logPerf('loadURL-started');

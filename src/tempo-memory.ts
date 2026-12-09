@@ -27,17 +27,17 @@ export function applyMemorySwitches(disabledFeatures: string[]) {
   app.commandLine.appendSwitch('disable-webgl2');
   app.commandLine.appendSwitch('enable-smooth-scrolling');
 
-  // Keep generous HTTP & media cache headroom so artist headers, album artwork,
-  // and V8 bytecode stay warm on disk across navigation.
-  app.commandLine.appendSwitch('disk-cache-size', String(160 * 1024 * 1024));
-  app.commandLine.appendSwitch('media-cache-size', String(64 * 1024 * 1024));
+  // Keep balanced HTTP & media cache headroom so artist headers, album artwork,
+  // and V8 bytecode stay warm on disk while keeping idle RAM lean.
+  app.commandLine.appendSwitch('disk-cache-size', String(96 * 1024 * 1024));
+  app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
+  app.commandLine.appendSwitch('force-gpu-mem-available-mb', '192');
 
-  // Give V8 enough old-space headroom to avoid stop-the-world major GC pauses
-  // during rich YouTube Music artist/playlist browsing while still exposing GC
-  // for hidden/minimized memory reclamation.
+  // Keep V8 old-space compact enough to avoid startup/idle heap bloat while
+  // still leaving generous headroom for YouTube Music without GC pauses.
   app.commandLine.appendSwitch(
     'js-flags',
-    '--max-old-space-size=512 --expose-gc',
+    '--max-old-space-size=320 --expose-gc',
   );
 
   // Keep Chromium's DNS prefetch & speculative HTTP/2+3 preconnect enabled
@@ -182,7 +182,33 @@ export function reclaimAppMemory(
   }
 }
 
-export function setupMemoryManagement(win: BrowserWindow) {
+let ytmPreconnected = false;
+
+export function preconnectYouTubeMusic() {
+  if (ytmPreconnected) return;
+  ytmPreconnected = true;
+  try {
+    session.defaultSession.preconnect({
+      url: 'https://music.youtube.com',
+      numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://lh3.googleusercontent.com',
+      numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://i.ytimg.com',
+      numSockets: 2,
+    });
+  } catch {
+    // Ignore if session preconnect is unavailable.
+  }
+}
+
+export function setupMemoryManagement(
+  win: BrowserWindow,
+  options?: { startingInSpotify?: boolean },
+) {
   let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let initialSettleDone = false;
@@ -222,28 +248,14 @@ export function setupMemoryManagement(win: BrowserWindow) {
   win.on('restore', onShowOrRestore);
   win.on('show', onShowOrRestore);
 
-  // Pre-warm TLS/QUIC sockets to YouTube Music & artwork CDNs so the first
-  // artist/album page navigation doesn't wait on cold handshakes.
-  try {
-    session.defaultSession.preconnect({
-      url: 'https://music.youtube.com',
-      numSockets: 4,
-    });
-    session.defaultSession.preconnect({
-      url: 'https://lh3.googleusercontent.com',
-      numSockets: 4,
-    });
-    session.defaultSession.preconnect({
-      url: 'https://i.ytimg.com',
-      numSockets: 2,
-    });
-  } catch {
-    // Ignore if session preconnect is unavailable.
+  // Only pre-warm YouTube Music TLS/QUIC sockets when not starting in Spotify mode
+  // so Electron's NetworkService stays dormant while Spotify is active.
+  if (!options?.startingInSpotify) {
+    preconnectYouTubeMusic();
   }
 
-  // Only reclaim memory after startup if the window is already hidden/minimized;
-  // never evict active GPU/Renderer working-set pages or force a full V8 GC while
-  // the user is actively browsing.
+  // Reclaim one-time startup V8 garbage gently once YouTube Music settles;
+  // only purge Blink cache / working set when the window is hidden/minimized.
   win.webContents.on('did-finish-load', () => {
     if (initialSettleDone || win.isDestroyed()) return;
     if (isSpotifyBackdropUrl(win.webContents.getURL())) return;
@@ -251,18 +263,21 @@ export function setupMemoryManagement(win: BrowserWindow) {
     clearSettleTimer();
     settleTimer = setTimeout(() => {
       settleTimer = null;
-      if (!win.isDestroyed() && (win.isMinimized() || !win.isVisible())) {
-        reclaimAppMemory(win, {
-          clearBlinkCache: true,
-          trimWorkingSet: true,
-        });
-      }
+      if (win.isDestroyed()) return;
+      const hidden = win.isMinimized() || !win.isVisible();
+      reclaimAppMemory(win, {
+        clearBlinkCache: hidden,
+        trimWorkingSet: hidden,
+      });
     }, STARTUP_SETTLE_TRIM_DELAY_MS);
   });
 
   const periodicTimer = setInterval(() => {
-    // Never purge Blink decoded image caches while the user is actively viewing the window.
-    if (!win.isDestroyed() && (win.isMinimized() || !win.isVisible())) {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    // Reclaim Electron memory whenever hidden/minimized OR sitting behind Spotify on the static backdrop.
+    const hidden = win.isMinimized() || !win.isVisible();
+    const onBackdrop = isSpotifyBackdropUrl(win.webContents.getURL());
+    if (hidden || onBackdrop) {
       reclaimAppMemory(win, {
         clearBlinkCache: true,
         trimWorkingSet: true,

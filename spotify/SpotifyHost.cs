@@ -103,6 +103,7 @@ internal sealed class SpotifyHost : Form
     private long lastAutoFocusMs;
     private long attachedAtMs = -1;
     private bool initialSpotifyTrimDone;
+    private long lastVisibleColdTrimMs = -1;
     private long hiddenSinceMs = -1;
     private long lastHiddenTrimMs = -1;
     private int trimBusy;
@@ -304,7 +305,7 @@ internal sealed class SpotifyHost : Form
                         }
                         else if (command == "trim")
                         {
-                            window.QueueBackgroundMemoryTrim(includeSpotify: true);
+                            window.QueueBackgroundMemoryTrim(includeAllSpotify: true, includeColdSpotify: true);
                         }
                         else if (command == "close")
                         {
@@ -1031,7 +1032,7 @@ internal sealed class SpotifyHost : Form
                 if (lastHiddenTrimMs < 0 || nowHiddenMs - lastHiddenTrimMs >= 180000)
                 {
                     lastHiddenTrimMs = nowHiddenMs;
-                    QueueBackgroundMemoryTrim(includeSpotify: true);
+                    QueueBackgroundMemoryTrim(includeAllSpotify: true, includeColdSpotify: true);
                 }
             }
             if (follow.Interval != 250) follow.Interval = 250;
@@ -1063,12 +1064,19 @@ internal sealed class SpotifyHost : Form
             }
             nativeHost.Visible = true;
 
-            if (!initialSpotifyTrimDone && attachedAtMs >= 0 && focusClock.ElapsedMilliseconds - attachedAtMs >= 8500)
+            long nowVisibleMs = focusClock.ElapsedMilliseconds;
+            if (!initialSpotifyTrimDone && attachedAtMs >= 0 && nowVisibleMs - attachedAtMs >= 8500)
             {
                 initialSpotifyTrimDone = true;
-                // Only trim the lightweight WinForms host while visible; never evict hot Spotify pages
-                // mid-session (causes hard/soft page-fault scroll stutters). Spotify trims only when hidden.
-                QueueBackgroundMemoryTrim(includeSpotify: false);
+                lastVisibleColdTrimMs = nowVisibleMs;
+                // Trim the WinForms host plus cold Spotify browser/utility startup pages while keeping
+                // active renderer & GPU compositor pages hot in RAM (zero scroll page-fault stalls).
+                QueueBackgroundMemoryTrim(includeAllSpotify: false, includeColdSpotify: true);
+            }
+            else if (initialSpotifyTrimDone && lastVisibleColdTrimMs >= 0 && nowVisibleMs - lastVisibleColdTrimMs >= 240000)
+            {
+                lastVisibleColdTrimMs = nowVisibleMs;
+                QueueBackgroundMemoryTrim(includeAllSpotify: false, includeColdSpotify: true);
             }
 
             if (deactivated)
@@ -1250,6 +1258,7 @@ internal sealed class SpotifyHost : Form
                 initialized = true;
                 attachedAtMs = focusClock.ElapsedMilliseconds;
                 initialSpotifyTrimDone = false;
+                lastVisibleColdTrimMs = -1;
                 status.Visible = false;
                 recovery.Visible = false;
                 nativeHost.Visible = true;
@@ -1263,7 +1272,7 @@ internal sealed class SpotifyHost : Form
                     nativeController.FocusSpotify(forceActivate: true);
                 }
                 EmitEvent("native:ready");
-                QueueBackgroundMemoryTrim(includeSpotify: false);
+                QueueBackgroundMemoryTrim(includeAllSpotify: false, includeColdSpotify: false);
                 return;
             }
 
@@ -1287,18 +1296,23 @@ internal sealed class SpotifyHost : Form
         }
     }
 
-    private void QueueBackgroundMemoryTrim(bool includeSpotify)
+    private void QueueBackgroundMemoryTrim(bool includeAllSpotify, bool includeColdSpotify)
     {
         if (closingHost) return;
         if (Interlocked.CompareExchange(ref trimBusy, 1, 0) != 0) return;
+        IntPtr spHwnd = nativeController.WindowHandle;
         ThreadPool.QueueUserWorkItem(_ =>
         {
             try
             {
                 if (closingHost) return;
-                if (includeSpotify)
+                if (includeAllSpotify)
                 {
                     NativeSpotifyController.TrimSpotifyProcesses();
+                }
+                else if (includeColdSpotify)
+                {
+                    NativeSpotifyController.TrimSpotifyColdProcesses(spHwnd);
                 }
                 NativeSpotifyController.TrimHostMemory();
             }

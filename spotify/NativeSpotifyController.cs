@@ -81,8 +81,23 @@ internal sealed class NativeSpotifyController : IDisposable
     private static extern int CombineRgn(IntPtr hrgnDest, IntPtr hrgnSrc1, IntPtr hrgnSrc2, int fnCombineMode);
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr hObject);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UNICODE_STRING
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(IntPtr hProcess);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        int processInformationLength,
+        out int returnLength);
 
     // Balanced Chromium/CEF performance & memory flags for Spotify Desktop (libcef.dll).
     // IMPORTANT: Never pass --disable-features here because Spotify.exe internally passes
@@ -92,9 +107,11 @@ internal sealed class NativeSpotifyController : IDisposable
     private const string SpotifyMemoryArgs =
         "--disable-webgl --disable-webgl2 " +
         "--enable-smooth-scrolling " +
-        "--disk-cache-size=201326592 --media-cache-size=67108864 " +
+        "--disk-cache-size=83886080 --media-cache-size=25165824 " +
+        "--num-raster-threads=2 " +
+        "--force-gpu-mem-available-mb=192 " +
         "--no-pings " +
-        "--js-flags=\"--max-old-space-size=512 --expose-gc\"";
+        "--js-flags=\"--max-old-space-size=256 --expose-gc\"";
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -735,6 +752,72 @@ internal sealed class NativeSpotifyController : IDisposable
             }
         }
         catch { }
+    }
+
+    private static string TryGetProcessCommandLine(IntPtr processHandle)
+    {
+        const int ProcessCommandLineInformation = 60;
+        int needed = 0;
+        NtQueryInformationProcess(processHandle, ProcessCommandLineInformation, IntPtr.Zero, 0, out needed);
+        if (needed <= 0 || needed > 65536) return null;
+
+        IntPtr buf = Marshal.AllocHGlobal(needed);
+        try
+        {
+            if (NtQueryInformationProcess(processHandle, ProcessCommandLineInformation, buf, needed, out needed) != 0)
+                return null;
+            var us = (UNICODE_STRING)Marshal.PtrToStructure(buf, typeof(UNICODE_STRING));
+            if (us.Buffer == IntPtr.Zero || us.Length == 0) return string.Empty;
+            return Marshal.PtrToStringUni(us.Buffer, us.Length / 2);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    /// <summary>
+    /// Trim cold startup/idle pages ONLY from Spotify's browser &amp; helper utility processes
+    /// (CdmServiceBroker, NetworkService, StorageService, DataDecoder, crashpad) while keeping
+    /// the active renderer, GPU compositor, and audio service hot in RAM for zero-stutter scrolling.
+    /// </summary>
+    public static void TrimSpotifyColdProcesses(IntPtr mainSpotifyHwnd)
+    {
+        uint mainBrowserPid = 0;
+        if (mainSpotifyHwnd != IntPtr.Zero && IsWindow(mainSpotifyHwnd))
+        {
+            GetWindowThreadProcessId(mainSpotifyHwnd, out mainBrowserPid);
+        }
+
+        foreach (var proc in Process.GetProcessesByName("Spotify"))
+        {
+            try
+            {
+                if (proc.HasExited) continue;
+                IntPtr h = proc.Handle;
+                string cmd = TryGetProcessCommandLine(h);
+                if (cmd != null)
+                {
+                    if (cmd.IndexOf("--type=renderer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cmd.IndexOf("--type=gpu-process", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        cmd.IndexOf("AudioService", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        continue;
+                    }
+                    EmptyWorkingSet(h);
+                }
+                else if (mainBrowserPid != 0 && (uint)proc.Id == mainBrowserPid)
+                {
+                    EmptyWorkingSet(h);
+                }
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
     }
 
     public static void TrimSpotifyProcesses()
