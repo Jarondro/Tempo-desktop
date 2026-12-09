@@ -1066,7 +1066,9 @@ internal sealed class SpotifyHost : Form
             if (!initialSpotifyTrimDone && attachedAtMs >= 0 && focusClock.ElapsedMilliseconds - attachedAtMs >= 8500)
             {
                 initialSpotifyTrimDone = true;
-                QueueBackgroundMemoryTrim(includeSpotify: true);
+                // Only trim the lightweight WinForms host while visible; never evict hot Spotify pages
+                // mid-session (causes hard/soft page-fault scroll stutters). Spotify trims only when hidden.
+                QueueBackgroundMemoryTrim(includeSpotify: false);
             }
 
             if (deactivated)

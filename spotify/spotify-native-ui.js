@@ -3706,33 +3706,35 @@
 
     /* Smooth GPU-composited entrance when opening or switching right sidebar (Queue <-> NPV) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="a"] > div:not(.tempo-sp-queue-ambient) {
-      animation: tempo-sp-panel-in-a 220ms var(--tempo-ease-out) both;
+      animation: tempo-sp-panel-in-a 250ms var(--tempo-ease-out) both;
+      will-change: transform, opacity;
     }
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="b"] > div:not(.tempo-sp-queue-ambient) {
-      animation: tempo-sp-panel-in-b 220ms var(--tempo-ease-out) both;
+      animation: tempo-sp-panel-in-b 250ms var(--tempo-ease-out) both;
+      will-change: transform, opacity;
     }
     @keyframes tempo-sp-panel-in-a {
-      0% { opacity: 0.45; transform: translate3d(10px, 0, 0); }
+      0% { opacity: 0.28; transform: translate3d(14px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     @keyframes tempo-sp-panel-in-b {
-      0% { opacity: 0.45; transform: translate3d(10px, 0, 0); }
+      0% { opacity: 0.28; transform: translate3d(14px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
     /* Directional tab-panel choreography inside Queue (Fronta <- / -> Nedávno přehrávané) */
     html:not([data-tempo-anim="off"]) #queue-panel {
-      animation: tempo-sp-tab-from-left 200ms var(--tempo-ease-out) both;
+      animation: tempo-sp-tab-from-left 220ms var(--tempo-ease-out) both;
     }
     html:not([data-tempo-anim="off"]) #history-panel {
-      animation: tempo-sp-tab-from-right 200ms var(--tempo-ease-out) both;
+      animation: tempo-sp-tab-from-right 220ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-tab-from-left {
-      0% { opacity: 0.52; transform: translate3d(-8px, 0, 0); }
+      0% { opacity: 0.38; transform: translate3d(-10px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     @keyframes tempo-sp-tab-from-right {
-      0% { opacity: 0.52; transform: translate3d(8px, 0, 0); }
+      0% { opacity: 0.38; transform: translate3d(10px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
@@ -3943,8 +3945,8 @@
       background-image: none !important;
     }
 
-    /* Floating top header — crystal transparent at top, GPU-composited frosted veil on scroll
-       (animates ONLY opacity on ::before — zero backdrop-filter animation stutter!) */
+    /* Floating top header — crystal transparent at top, GPU-composited obsidian veil on scroll
+       (pure opacity fade with zero backdrop-filter readback stall during scrolling) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] > div:not(.tempo-sp-queue-ambient) > div:first-child {
       isolation: isolate;
       background-color: transparent !important;
@@ -3955,9 +3957,8 @@
       position: absolute;
       inset: 0;
       z-index: -1;
-      background-color: rgba(13, 13, 16, 0.84);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.065);
-      backdrop-filter: blur(12px) saturate(125%);
+      background: linear-gradient(180deg, rgba(13, 13, 16, 0.96) 0%, rgba(13, 13, 16, 0.88) 100%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.068);
       opacity: 0;
       pointer-events: none;
       transition: opacity 180ms var(--tempo-ease-out);
@@ -4005,17 +4006,16 @@
         0 0 0 1px rgba(255, 255, 255, 0.075) !important;
     }
 
-    /* Switch to Audio / Switch to Video frosted smoked obsidian pill */
+    /* Switch to Audio / Switch to Video smoked obsidian pill (zero live-video backdrop-filter readback) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span) {
       border-radius: 9999px !important;
-      background-color: rgba(18, 18, 22, 0.58) !important;
-      backdrop-filter: blur(14px) saturate(135%);
+      background-color: rgba(16, 16, 20, 0.84) !important;
       box-shadow:
-        inset 0 0 0 1px rgba(255, 255, 255, 0.11),
-        inset 0 1px 0 rgba(255, 255, 255, 0.09),
-        0 4px 14px rgba(0, 0, 0, 0.32) !important;
+        inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+        inset 0 1px 0 rgba(255, 255, 255, 0.10),
+        0 4px 14px rgba(0, 0, 0, 0.36) !important;
       color: rgba(245, 245, 247, 0.94) !important;
-      transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 160ms ease !important;
+      transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 160ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span):hover {
@@ -4061,12 +4061,11 @@
       [data-testid="carousel-previous-button"],
       [data-testid="carousel-next-button"]
     ) {
-      background-color: rgba(16, 16, 20, 0.88) !important;
+      background-color: rgba(16, 16, 20, 0.92) !important;
       box-shadow:
-        inset 0 0 0 1px rgba(255, 255, 255, 0.13),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.14),
         0 6px 18px rgba(0, 0, 0, 0.56) !important;
-      backdrop-filter: blur(10px);
-      transition: background-color 150ms ease, transform 150ms ease !important;
+      transition: background-color 150ms ease, transform 150ms var(--tempo-ease-out) !important;
     }
 
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] :is(
@@ -4371,11 +4370,8 @@
       overflow: hidden !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] div:has(> img[data-testid="entity-image"]) {
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
-    }
-
     html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] img[data-testid="entity-image"] {
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
       transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
     }
 
@@ -4416,36 +4412,119 @@
       background-color: rgba(255, 255, 255, 0.28) !important;
     }
 
-    /* Connected Main View Route Choreography & Tactile Home/Shelf Cards
-       (Snappy 200ms GPU-composited arrival starting from 0.62 opacity so navigation
-       feels faster and more responsive than an abrupt hard cut) */
+    /* Connected Main View Route Choreography, Tactile Cards, Tracklists & Menus
+       (Silky 260ms GPU-composited arrival + restrained physical micro-motion so
+       navigation, scrolling, cards, tracklists and popovers feel effortlessly fluid) */
     html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="a"] {
-      animation: tempo-sp-view-in-a 210ms var(--tempo-ease-out) both;
+      animation: tempo-sp-view-in-a 260ms var(--tempo-ease-out) both;
+      will-change: transform, opacity;
     }
     html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="b"] {
-      animation: tempo-sp-view-in-b 210ms var(--tempo-ease-out) both;
+      animation: tempo-sp-view-in-b 260ms var(--tempo-ease-out) both;
+      will-change: transform, opacity;
     }
     @keyframes tempo-sp-view-in-a {
-      0% { opacity: 0.62; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 6px), 0); }
-      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+      0% { opacity: 0.28; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 10px), 0) scale(0.994); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
     @keyframes tempo-sp-view-in-b {
-      0% { opacity: 0.62; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 6px), 0); }
+      0% { opacity: 0.28; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 10px), 0) scale(0.994); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+
+    /* Subtle staggered hero/section settle during route transitions */
+    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter] section:first-of-type {
+      animation: tempo-sp-section-settle 280ms var(--tempo-ease-out) 30ms both;
+    }
+    @keyframes tempo-sp-section-settle {
+      0% { opacity: 0.65; transform: translate3d(0, 6px, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
+    /* Home & Browse shelf cards: restrained lift, crisp cover zoom, fluid play FAB float-in */
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] {
-      transition: background-color 160ms ease, transform 170ms var(--tempo-ease-out) !important;
+      contain: layout style;
+      transition:
+        background-color 170ms ease,
+        box-shadow 190ms ease,
+        transform 210ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover {
+      transform: translate3d(0, -2px, 0);
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:active {
-      transform: scale(0.986);
+      transform: translate3d(0, 0, 0) scale(0.985);
       transition-duration: 75ms !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] img[data-testid="card-image"] {
-      transition: transform 240ms var(--tempo-ease-out) !important;
+      transition: transform 260ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover img[data-testid="card-image"] {
-      transform: scale(1.03);
+      transform: scale(1.035);
+    }
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"] [data-testid="play-button"] {
+      transition:
+        transform 210ms var(--tempo-ease-out),
+        opacity 180ms ease,
+        background-color 150ms ease !important;
+    }
+
+    /* Home quick-access shortcut tiles */
+    html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"],
+    html:not([data-tempo-anim="off"]) main [data-testid="shortcuts-section"] [role="button"] {
+      transition:
+        background-color 160ms ease,
+        transform 180ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"]:active {
+      transform: scale(0.988);
+      transition-duration: 75ms !important;
+    }
+
+    /* Tracklist rows in Playlists, Albums, Search & Artist pages: zero-jank hover glide + tactile press */
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] {
+      contain: layout style;
+      border-radius: 8px;
+      transition:
+        background-color 140ms ease,
+        transform 140ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"]:active {
+      transform: scale(0.996);
+      transition-duration: 70ms !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] img {
+      transition: transform 200ms var(--tempo-ease-out) !important;
+    }
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"]:hover img {
+      transform: scale(1.045);
+    }
+
+    /* Smooth horizontal shelf carousels */
+    html:not([data-tempo-anim="off"]) main [data-testid="carousel-scroller"] {
+      scroll-behavior: smooth;
+    }
+
+    /* Context menus, dropdowns & Spotify popovers: crisp scale + fade entrance */
+    html:not([data-tempo-anim="off"]) #context-menu,
+    html:not([data-tempo-anim="off"]) [data-tippy-root] > div,
+    html:not([data-tempo-anim="off"]) [role="menu"]:not(#tempo-spotify-dialog *),
+    html:not([data-tempo-anim="off"]) [role="listbox"]:not(#tempo-spotify-dialog *) {
+      animation: tempo-sp-popover-in 165ms var(--tempo-ease-out) both;
+      transform-origin: top center;
+    }
+    @keyframes tempo-sp-popover-in {
+      0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.975); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
+
+    /* Whisper-quiet reveal for freshly decoded async cover art while scrolling */
+    html:not([data-tempo-anim="off"]) img[data-tempo-img-fade="1"] {
+      animation: tempo-sp-img-fade 220ms var(--tempo-ease-out) both;
+    }
+    @keyframes tempo-sp-img-fade {
+      0% { opacity: 0.18; transform: scale(0.985); }
+      100% { opacity: 1; transform: scale(1); }
     }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
@@ -5482,6 +5561,14 @@
       #queue-panel,
       #history-panel,
       main,
+      main [data-encore-id="card"],
+      main [data-testid="tracklist-row"],
+      main [data-testid="carousel-scroller"],
+      #context-menu,
+      [data-tippy-root] > div,
+      [role="menu"],
+      [role="listbox"],
+      img[data-tempo-img-fade],
       #search-dropdown,
       [data-testid="search-dropdown"],
       #recent-searches-dropdown,
@@ -6202,6 +6289,7 @@
     if (nextPath === lastRoutePath) return;
     const prevPath = lastRoutePath;
     lastRoutePath = nextPath;
+    if (typeof stopSmoothScroll === 'function') stopSmoothScroll();
 
     // Avoid pulsing the view on every keystroke while typing inside /search/*
     if (prevPath.startsWith('/search') && nextPath.startsWith('/search')) {
@@ -6224,8 +6312,8 @@
       if (!mainEl) return;
       viewEnterPhase = viewEnterPhase === 'a' ? 'b' : 'a';
       const phase = viewEnterPhase;
-      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 10}px`);
-      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '6px' : '0px');
+      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 14}px`);
+      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '10px' : '0px');
       mainEl.dataset.tempoViewEnter = phase;
       window.clearTimeout(viewEnterTimer);
       viewEnterTimer = window.setTimeout(() => {
@@ -6233,7 +6321,7 @@
         if (mainEl.dataset.tempoViewEnter === phase) {
           delete mainEl.dataset.tempoViewEnter;
         }
-      }, 240);
+      }, 290);
     });
   }
 
@@ -6283,6 +6371,176 @@
     } catch {}
   }
   installRouteMotionHooks();
+
+  /* =========================================================================
+     Inertial 60/120/144Hz Mouse-Wheel Smooth Scroll & Async Cover-Art Reveal
+     (Glides discrete Windows mouse-wheel notches smoothly while leaving
+     precision touchpads 100% native; stops rAF immediately at rest = 0% idle CPU)
+     ========================================================================= */
+  const smoothScroll = {
+    el: null,
+    current: 0,
+    target: 0,
+    lastTime: 0,
+    rafId: 0,
+  };
+
+  function stopSmoothScroll() {
+    if (smoothScroll.rafId) {
+      cancelAnimationFrame(smoothScroll.rafId);
+      smoothScroll.rafId = 0;
+    }
+    smoothScroll.el = null;
+    smoothScroll.lastTime = 0;
+  }
+
+  function findScrollableViewport(startTarget, dir) {
+    let cur = startTarget instanceof Element ? startTarget : null;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const maxTop = cur.scrollHeight - cur.clientHeight;
+      if (maxTop > 2) {
+        const isOsViewport =
+          cur.hasAttribute('data-overlayscrollbars-viewport') ||
+          cur.classList.contains('os-viewport');
+        let scrollable = isOsViewport;
+        if (!scrollable) {
+          try {
+            const ov = getComputedStyle(cur).overflowY;
+            scrollable = ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+          } catch {}
+        }
+        if (scrollable) {
+          const top = cur.scrollTop;
+          const canMove = dir > 0 ? top < maxTop - 0.5 : top > 0.5;
+          if (canMove) return cur;
+        }
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function stepSmoothScroll(now) {
+    smoothScroll.rafId = 0;
+    const el = smoothScroll.el;
+    if (!el || !el.isConnected || !prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) {
+      stopSmoothScroll();
+      return;
+    }
+
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (smoothScroll.target > maxTop) smoothScroll.target = maxTop;
+    if (smoothScroll.target < 0) smoothScroll.target = 0;
+
+    const dt = smoothScroll.lastTime
+      ? Math.min(0.045, Math.max(0.004, (now - smoothScroll.lastTime) / 1000))
+      : 0.016;
+    smoothScroll.lastTime = now;
+
+    const alpha = 1 - Math.exp(-15.5 * dt);
+    smoothScroll.current += (smoothScroll.target - smoothScroll.current) * alpha;
+
+    if (Math.abs(smoothScroll.target - smoothScroll.current) < 0.45) {
+      el.scrollTop = smoothScroll.target;
+      stopSmoothScroll();
+      return;
+    }
+
+    el.scrollTop = smoothScroll.current;
+    smoothScroll.rafId = requestAnimationFrame(stepSmoothScroll);
+  }
+
+  window.addEventListener(
+    'wheel',
+    (event) => {
+      if (!prefs.animEnabled || REDUCED_MOTION.matches) return;
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+
+      // Pass precision touchpads / smooth pixel-scroll devices straight through natively.
+      if (event.deltaMode === 0 && (!Number.isInteger(event.deltaY) || Math.abs(event.deltaY) < 48)) {
+        stopSmoothScroll();
+        return;
+      }
+
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (
+        target.closest(
+          '[data-testid="volume-bar"], #tempo-spotify-dialog, #context-menu, [role="menu"], [role="listbox"], .tempo-sp-quality-popover',
+        )
+      ) {
+        return;
+      }
+
+      const stepPx =
+        event.deltaMode === 1
+          ? event.deltaY * 34
+          : event.deltaMode === 2
+            ? event.deltaY * window.innerHeight * 0.8
+            : event.deltaY * 1.05;
+      const clampedStep = Math.max(-360, Math.min(360, stepPx));
+      const dir = clampedStep > 0 ? 1 : -1;
+
+      const vp = findScrollableViewport(target, dir);
+      if (!vp) return;
+
+      event.preventDefault();
+      const maxTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
+      if (smoothScroll.el !== vp || Math.abs(vp.scrollTop - smoothScroll.current) > 8) {
+        smoothScroll.el = vp;
+        smoothScroll.current = vp.scrollTop;
+        smoothScroll.target = vp.scrollTop;
+      }
+
+      smoothScroll.target = Math.max(0, Math.min(maxTop, smoothScroll.target + clampedStep));
+      if (!smoothScroll.rafId) {
+        smoothScroll.lastTime = 0;
+        smoothScroll.rafId = requestAnimationFrame(stepSmoothScroll);
+      }
+    },
+    { passive: false, capture: false },
+  );
+
+  window.addEventListener('pointerdown', stopSmoothScroll, { passive: true, capture: true });
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (
+        smoothScroll.rafId &&
+        (event.key === 'PageDown' ||
+          event.key === 'PageUp' ||
+          event.key === 'Home' ||
+          event.key === 'End' ||
+          event.key === 'ArrowDown' ||
+          event.key === 'ArrowUp' ||
+          event.key === ' ')
+      ) {
+        stopSmoothScroll();
+      }
+    },
+    { passive: true, capture: true },
+  );
+
+  // Whisper-quiet opacity reveal for freshly decoded cover art in <main> while scrolling
+  document.addEventListener(
+    'load',
+    (event) => {
+      if (!prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) return;
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      if (img.naturalWidth < 40 || img.naturalHeight < 40) return;
+      if (!img.closest('main')) return;
+      if (img.dataset.tempoImgFade) return;
+      img.dataset.tempoImgFade = '1';
+      window.setTimeout(() => {
+        if (img.dataset.tempoImgFade === '1') {
+          delete img.dataset.tempoImgFade;
+        }
+      }, 240);
+    },
+    true,
+  );
 
   /* =========================================================================
      Lightweight Mount Loop & Narrowed DOM Observation
@@ -6542,6 +6800,7 @@
   document.addEventListener('visibilitychange', () => {
     window.clearTimeout(hiddenGcTimer);
     if (document.hidden) {
+      stopSmoothScroll();
       hiddenGcTimer = window.setTimeout(() => {
         if (document.hidden) trimSpotifyUiMemory();
       }, 2500);

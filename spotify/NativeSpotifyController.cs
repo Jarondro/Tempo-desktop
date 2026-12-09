@@ -84,17 +84,18 @@ internal sealed class NativeSpotifyController : IDisposable
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(IntPtr hProcess);
 
-    // Safe Chromium/CEF memory-saving flags for Spotify Desktop (libcef.dll).
+    // Balanced Chromium/CEF performance & memory flags for Spotify Desktop (libcef.dll).
     // IMPORTANT: Never pass --disable-features here because Spotify.exe internally passes
     // its own --disable-features=...,BackForwardCache,...,KillOnInvalidNavigationHeaders,...
     // and overriding --disable-features on the CLI re-enables KillOnInvalidNavigationHeaders,
     // which blocks https://xpui.app.spotify.com/index.html from loading.
     private const string SpotifyMemoryArgs =
-        "--disable-webgl --disable-webgl2 --disable-3d-apis " +
+        "--disable-webgl --disable-webgl2 " +
+        "--enable-smooth-scrolling " +
         "--renderer-process-limit=2 " +
-        "--disk-cache-size=67108864 --media-cache-size=33554432 " +
+        "--disk-cache-size=134217728 --media-cache-size=33554432 " +
         "--disable-background-networking --no-pings " +
-        "--js-flags=\"--max-old-space-size=256 --expose-gc\"";
+        "--js-flags=\"--max-old-space-size=512 --expose-gc\"";
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -562,7 +563,7 @@ internal sealed class NativeSpotifyController : IDisposable
 
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | ((force || drifted) ? SWP_FRAMECHANGED : 0u);
         SetWindowPos(spotifyHwnd, IntPtr.Zero, 0, 0, w, h, flags);
-        ApplyCaptionCutoutRegion(spotifyHwnd, w, h, dpi);
+        ApplyCaptionCutoutRegion(spotifyHwnd, w, h, dpi, redraw: force || drifted);
 
         lastWidth = w;
         lastHeight = h;
@@ -637,7 +638,7 @@ internal sealed class NativeSpotifyController : IDisposable
         }
     }
 
-    private static void ApplyCaptionCutoutRegion(IntPtr hwnd, int width, int height, uint dpi)
+    private static void ApplyCaptionCutoutRegion(IntPtr hwnd, int width, int height, uint dpi, bool redraw = false)
     {
         // Mask Spotify Desktop's own duplicate top-right window controls (- [] X)
         // so only Tempo Desktop's single native window frame controls remain active.
@@ -653,7 +654,7 @@ internal sealed class NativeSpotifyController : IDisposable
         DeleteObject(cutRgn);
 
         // Windows owns resultRgn once SetWindowRgn succeeds; free only on failure.
-        if (SetWindowRgn(hwnd, resultRgn, true) == 0)
+        if (SetWindowRgn(hwnd, resultRgn, redraw) == 0)
         {
             DeleteObject(resultRgn);
         }
