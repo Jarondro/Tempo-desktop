@@ -122,6 +122,26 @@ internal sealed class SpotifyHost : Form
         public Rect rcCaret;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int length;
+        public int flags;
+        public int showCmd;
+        public PointStruct ptMinPosition;
+        public PointStruct ptMaxPosition;
+        public Rect rcNormalPosition;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public Rect rcMonitor;
+        public Rect rcWork;
+        public uint dwFlags;
+    }
+
     [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")]
@@ -130,6 +150,14 @@ internal sealed class SpotifyHost : Form
     private static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")]
@@ -174,13 +202,16 @@ internal sealed class SpotifyHost : Form
     private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
 
     private const int SW_HIDE = 0;
+    private const int SW_SHOWNORMAL = 1;
     private const int SW_SHOWNA = 8;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
     private const int VK_LBUTTON = 0x01;
     private const int VK_RBUTTON = 0x02;
     private const int SM_SWAPBUTTON = 23;
     private const int WM_SETFOCUS = 0x0007;
     private const int WM_MOUSEACTIVATE = 0x0021;
-    private const uint WM_NCLBUTTONDOWN = 0x00A1;
     private const uint WM_SYSCOMMAND = 0x0112;
     private const int SC_MOVE = 0xF010;
     private const int SC_MAXIMIZE = 0xF030;
@@ -622,10 +653,92 @@ internal sealed class SpotifyHost : Form
     {
         pt = new PointStruct();
         Rect bounds;
-        if (!IsCursorInsideNativeHost(out pt, out bounds)) return false;
-        double scale = Math.Max(1.0, CurrentDpi() / 96.0);
+        if (!nativeHost.Visible || !nativeHost.IsHandleCreated) return false;
+        if (!GetCursorPos(out pt) || !GetWindowRect(nativeHost.Handle, out bounds)) return false;
+        if (pt.X < bounds.Left || pt.X >= bounds.Right || pt.Y >= bounds.Bottom) return false;
+
+        bool zoomed = IsZoomed(parent);
+        uint dpi = CurrentDpi();
+        double scale = Math.Max(1.0, dpi / 96.0);
+        int topEdge = zoomed ? Math.Min(bounds.Top, bounds.Top - 8) : bounds.Top;
+        if (pt.Y < topEdge) return false;
+        if (!zoomed && IsPointInOverlayCutout(pt, bounds, dpi)) return false;
+        if (zoomed)
+        {
+            int cutW = (int)Math.Ceiling(142.0 * scale);
+            int cutH = (int)Math.Ceiling(64.0 * scale);
+            if (pt.X >= bounds.Right - cutW && pt.Y < bounds.Top + cutH) return false;
+        }
         int captionBarH = (int)Math.Ceiling(maxHeightDip * scale);
         return pt.Y < bounds.Top + captionBarH;
+    }
+
+    private void RestoreMaximizedParentUnderCursor(PointStruct pt)
+    {
+        Rect hostRect;
+        if (!GetWindowRect(nativeHost.Handle, out hostRect)) return;
+
+        double scale = Math.Max(1.0, CurrentDpi() / 96.0);
+        int hostW = Math.Max(1, hostRect.Right - hostRect.Left);
+        int capH = (int)Math.Ceiling(64.0 * scale);
+        double ratioX = Math.Max(0.08, Math.Min(0.92, (double)(pt.X - hostRect.Left) / hostW));
+        int minOffY = (int)Math.Ceiling(12.0 * scale);
+        int maxOffY = Math.Max(minOffY, capH - (int)Math.Ceiling(10.0 * scale));
+        int offsetY = Math.Max(minOffY, Math.Min(maxOffY, pt.Y - hostRect.Top));
+
+        var mi = new MonitorInfo();
+        mi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
+        IntPtr hMon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
+        bool hasMonitor = hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi);
+        int workW = hasMonitor ? Math.Max(640, mi.rcWork.Right - mi.rcWork.Left) : hostW;
+        int workH = hasMonitor ? Math.Max(480, mi.rcWork.Bottom - mi.rcWork.Top) : Math.Max(480, hostRect.Bottom - hostRect.Top);
+        int workTop = hasMonitor ? mi.rcWork.Top : hostRect.Top;
+        int workOffX = hasMonitor ? (mi.rcWork.Left - mi.rcMonitor.Left) : 0;
+        int workOffY = hasMonitor ? (mi.rcWork.Top - mi.rcMonitor.Top) : 0;
+
+        var wp = new WindowPlacement();
+        wp.length = Marshal.SizeOf(typeof(WindowPlacement));
+        if (GetWindowPlacement(parent, ref wp))
+        {
+            int rw = wp.rcNormalPosition.Right - wp.rcNormalPosition.Left;
+            int rh = wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top;
+            if (rw < 480 || rh < 360 || (rw >= workW && rh >= workH))
+            {
+                rw = Math.Max(640, (int)Math.Round(workW * 0.82));
+                rh = Math.Max(480, (int)Math.Round(workH * 0.84));
+            }
+
+            int targetLeft = pt.X - (int)Math.Round(rw * ratioX);
+            int targetTop = Math.Max(workTop, pt.Y - offsetY);
+            wp.flags = 0;
+            wp.rcNormalPosition.Left = targetLeft - workOffX;
+            wp.rcNormalPosition.Top = targetTop - workOffY;
+            wp.rcNormalPosition.Right = wp.rcNormalPosition.Left + rw;
+            wp.rcNormalPosition.Bottom = wp.rcNormalPosition.Top + rh;
+            wp.showCmd = SW_SHOWNORMAL;
+            SetWindowPlacement(parent, ref wp);
+        }
+        else
+        {
+            ShowWindow(parent, SW_SHOWNORMAL);
+        }
+
+        // Fine-tune exact screen coordinates in case DWM frame/mixed-DPI adjusted the restored rect.
+        Rect afterRect;
+        if (GetWindowRect(parent, out afterRect))
+        {
+            int actualW = Math.Max(480, afterRect.Right - afterRect.Left);
+            int actualH = Math.Max(360, afterRect.Bottom - afterRect.Top);
+            int exactLeft = pt.X - (int)Math.Round(actualW * ratioX);
+            int exactTop = Math.Max(workTop, pt.Y - offsetY);
+            if (Math.Abs(afterRect.Left - exactLeft) > 2 || Math.Abs(afterRect.Top - exactTop) > 2)
+            {
+                SetWindowPos(parent, IntPtr.Zero, exactLeft, exactTop, actualW, actualH, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+
+        // Immediately sync SpotifyHost & embedded Spotify to the restored size before starting drag.
+        FitParent(raise: true);
     }
 
     private void HandleCaptionDrag()
@@ -639,19 +752,17 @@ internal sealed class SpotifyHost : Form
         if (!IsCursorInCaptionStrip(out pt, 180.0)) return;
 
         focusRetryTicks = 0;
-        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 400;
-        nativeController.ReleaseCaptureForParentDrag(parent);
-        IntPtr lParam = MakeLParam(pt.X, pt.Y);
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 500;
+
         if (IsZoomed(parent))
         {
-            // Native maximized drag-to-restore centered under cursor
-            PostMessage(parent, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), lParam);
+            RestoreMaximizedParentUnderCursor(pt);
+            if (!IsPrimaryMouseButtonDown()) return;
+            GetCursorPos(out pt);
         }
-        else
-        {
-            // Immediate 0-threshold native OS move loop with full Aero Snap
-            PostMessage(parent, WM_SYSCOMMAND, new IntPtr(SC_MOVE | HTCAPTION), lParam);
-        }
+
+        nativeController.ReleaseCaptureForParentDrag(parent);
+        PostMessage(parent, WM_SYSCOMMAND, new IntPtr(SC_MOVE | HTCAPTION), MakeLParam(pt.X, pt.Y));
     }
 
     private void HandleCaptionDoubleClick()

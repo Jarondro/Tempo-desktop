@@ -5938,8 +5938,8 @@
         return;
       }
       if (
-        Math.abs(event.screenX - navDragCandidate.x) >= 2 ||
-        Math.abs(event.screenY - navDragCandidate.y) >= 2
+        Math.abs(event.screenX - navDragCandidate.x) >= 4 ||
+        Math.abs(event.screenY - navDragCandidate.y) >= 4
       ) {
         navDragCandidate = null;
         signalTempoWindowHost('drag');
