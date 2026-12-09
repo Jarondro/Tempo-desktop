@@ -4469,12 +4469,11 @@
       contain: layout style;
     }
 
-    /* Home & Browse shelf cards: restrained lift, crisp cover zoom, fluid play FAB float-in */
+    /* Home & Browse shelf cards: restrained GPU-composited lift & crisp cover zoom */
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] {
       contain: layout style;
       transition:
         background-color 120ms ease,
-        box-shadow 130ms ease,
         transform 150ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover {
@@ -4544,15 +4543,6 @@
     @keyframes tempo-sp-popover-in {
       0% { opacity: 0; transform: translate3d(0, 3px, 0) scale(0.98); }
       100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-    }
-
-    /* Whisper-quiet pure-opacity reveal for freshly decoded async cover art (no per-image GPU transform layers) */
-    html:not([data-tempo-anim="off"]) img[data-tempo-img-fade="1"] {
-      animation: tempo-sp-img-fade 125ms var(--tempo-ease-out) both;
-    }
-    @keyframes tempo-sp-img-fade {
-      0% { opacity: 0.5; }
-      100% { opacity: 1; }
     }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
@@ -6219,40 +6209,59 @@
   window.addEventListener('blur', endScrub);
 
   let volTipTimer = 0;
-  document.addEventListener(
-    'wheel',
-    (event) => {
-      if (!prefs.animEnabled) return;
-      const target = event.target instanceof Element ? event.target : null;
-      const volBar = target && target.closest('[data-testid="volume-bar"]');
-      if (!volBar) return;
-      const track = volBar.querySelector('[data-testid="progress-bar"]');
-      if (!track) return;
-      const rect = track.getBoundingClientRect();
-      if (rect.width <= 0) return;
+  let boundVolumeWheelEl = null;
+  const onVolumeBarWheel = (event) => {
+    if (!prefs.animEnabled) return;
+    const volBar = boundVolumeWheelEl;
+    if (!volBar) return;
+    const track = volBar.querySelector('[data-testid="progress-bar"]');
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return;
 
-      event.preventDefault();
-      const input = volBar.querySelector('input[type="range"]');
-      let current = 0.5;
-      if (input) {
-        const v = Number.parseFloat(input.value);
-        const max = Number.parseFloat(input.max || '1') || 1;
-        if (Number.isFinite(v)) current = Math.max(0, Math.min(1, v / max));
-      }
-      const step = event.deltaY < 0 ? 0.05 : -0.05;
-      const next = Math.max(0, Math.min(1, Math.round((current + step) * 20) / 20));
-      const clickX = rect.left + next * rect.width;
-      const clickY = rect.top + rect.height / 2;
+    event.preventDefault();
+    const input = volBar.querySelector('input[type="range"]');
+    let current = 0.5;
+    if (input) {
+      const v = Number.parseFloat(input.value);
+      const max = Number.parseFloat(input.max || '1') || 1;
+      if (Number.isFinite(v)) current = Math.max(0, Math.min(1, v / max));
+    }
+    const step = event.deltaY < 0 ? 0.05 : -0.05;
+    const next = Math.max(0, Math.min(1, Math.round((current + step) * 20) / 20));
+    const clickX = rect.left + next * rect.width;
+    const clickY = rect.top + rect.height / 2;
 
-      track.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
-      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
+    track.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
 
-      positionTip(volumeTip, clickX, rect.top, `${Math.round(next * 100)} %`);
-      window.clearTimeout(volTipTimer);
-      volTipTimer = window.setTimeout(() => hideTip(volumeTip), 900);
-    },
-    { passive: false, capture: true },
-  );
+    positionTip(volumeTip, clickX, rect.top, `${Math.round(next * 100)} %`);
+    window.clearTimeout(volTipTimer);
+    volTipTimer = window.setTimeout(() => hideTip(volumeTip), 900);
+  };
+
+  function ensureVolumeWheelBound(bar) {
+    if (
+      boundVolumeWheelEl &&
+      boundVolumeWheelEl.isConnected &&
+      bar &&
+      bar.contains(boundVolumeWheelEl)
+    ) {
+      return;
+    }
+    const volBar = bar ? bar.querySelector('[data-testid="volume-bar"]') : null;
+    if (boundVolumeWheelEl === volBar) return;
+    if (boundVolumeWheelEl) {
+      boundVolumeWheelEl.removeEventListener('wheel', onVolumeBarWheel);
+      boundVolumeWheelEl = null;
+    }
+    if (volBar) {
+      // Scoped strictly to volume-bar so window/document have ZERO non-passive wheel
+      // listeners and Chromium keeps multi-threaded GPU compositor scrolling active.
+      volBar.addEventListener('wheel', onVolumeBarWheel, { passive: false });
+      boundVolumeWheelEl = volBar;
+    }
+  }
 
   let lastTrackSignature = '';
   let trackEnterPhase = 'a';
@@ -6328,7 +6337,6 @@
     if (nextPath === lastRoutePath) return;
     const prevPath = lastRoutePath;
     lastRoutePath = nextPath;
-    if (typeof stopSmoothScroll === 'function') stopSmoothScroll();
 
     // Avoid pulsing the view on every keystroke while typing inside /search/*
     if (prevPath.startsWith('/search') && nextPath.startsWith('/search')) {
@@ -6410,176 +6418,6 @@
     } catch {}
   }
   installRouteMotionHooks();
-
-  /* =========================================================================
-     Inertial 60/120/144Hz Mouse-Wheel Smooth Scroll & Async Cover-Art Reveal
-     (Glides discrete Windows mouse-wheel notches smoothly while leaving
-     precision touchpads 100% native; stops rAF immediately at rest = 0% idle CPU)
-     ========================================================================= */
-  const smoothScroll = {
-    el: null,
-    current: 0,
-    target: 0,
-    lastTime: 0,
-    rafId: 0,
-  };
-
-  function stopSmoothScroll() {
-    if (smoothScroll.rafId) {
-      cancelAnimationFrame(smoothScroll.rafId);
-      smoothScroll.rafId = 0;
-    }
-    smoothScroll.el = null;
-    smoothScroll.lastTime = 0;
-  }
-
-  function findScrollableViewport(startTarget, dir) {
-    let cur = startTarget instanceof Element ? startTarget : null;
-    while (cur && cur !== document.body && cur !== document.documentElement) {
-      const maxTop = cur.scrollHeight - cur.clientHeight;
-      if (maxTop > 2) {
-        const isOsViewport =
-          cur.hasAttribute('data-overlayscrollbars-viewport') ||
-          cur.classList.contains('os-viewport');
-        let scrollable = isOsViewport;
-        if (!scrollable) {
-          try {
-            const ov = getComputedStyle(cur).overflowY;
-            scrollable = ov === 'auto' || ov === 'scroll' || ov === 'overlay';
-          } catch {}
-        }
-        if (scrollable) {
-          const top = cur.scrollTop;
-          const canMove = dir > 0 ? top < maxTop - 0.5 : top > 0.5;
-          if (canMove) return cur;
-        }
-      }
-      cur = cur.parentElement;
-    }
-    return null;
-  }
-
-  function stepSmoothScroll(now) {
-    smoothScroll.rafId = 0;
-    const el = smoothScroll.el;
-    if (!el || !el.isConnected || !prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) {
-      stopSmoothScroll();
-      return;
-    }
-
-    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (smoothScroll.target > maxTop) smoothScroll.target = maxTop;
-    if (smoothScroll.target < 0) smoothScroll.target = 0;
-
-    const dt = smoothScroll.lastTime
-      ? Math.min(0.045, Math.max(0.004, (now - smoothScroll.lastTime) / 1000))
-      : 0.016;
-    smoothScroll.lastTime = now;
-
-    const alpha = 1 - Math.exp(-22.0 * dt);
-    smoothScroll.current += (smoothScroll.target - smoothScroll.current) * alpha;
-
-    if (Math.abs(smoothScroll.target - smoothScroll.current) < 0.45) {
-      el.scrollTop = smoothScroll.target;
-      stopSmoothScroll();
-      return;
-    }
-
-    el.scrollTop = smoothScroll.current;
-    smoothScroll.rafId = requestAnimationFrame(stepSmoothScroll);
-  }
-
-  window.addEventListener(
-    'wheel',
-    (event) => {
-      if (!prefs.animEnabled || REDUCED_MOTION.matches) return;
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (!event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-
-      // Pass precision touchpads / smooth pixel-scroll devices straight through natively.
-      if (event.deltaMode === 0 && (!Number.isInteger(event.deltaY) || Math.abs(event.deltaY) < 48)) {
-        stopSmoothScroll();
-        return;
-      }
-
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target) return;
-      if (
-        target.closest(
-          '[data-testid="volume-bar"], #tempo-spotify-dialog, #context-menu, [role="menu"], [role="listbox"], .tempo-sp-quality-popover',
-        )
-      ) {
-        return;
-      }
-
-      const stepPx =
-        event.deltaMode === 1
-          ? event.deltaY * 34
-          : event.deltaMode === 2
-            ? event.deltaY * window.innerHeight * 0.8
-            : event.deltaY * 1.05;
-      const clampedStep = Math.max(-360, Math.min(360, stepPx));
-      const dir = clampedStep > 0 ? 1 : -1;
-
-      const vp = findScrollableViewport(target, dir);
-      if (!vp) return;
-
-      event.preventDefault();
-      const maxTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
-      if (smoothScroll.el !== vp || Math.abs(vp.scrollTop - smoothScroll.current) > 8) {
-        smoothScroll.el = vp;
-        smoothScroll.current = vp.scrollTop;
-        smoothScroll.target = vp.scrollTop;
-      }
-
-      smoothScroll.target = Math.max(0, Math.min(maxTop, smoothScroll.target + clampedStep));
-      if (!smoothScroll.rafId) {
-        smoothScroll.lastTime = 0;
-        smoothScroll.rafId = requestAnimationFrame(stepSmoothScroll);
-      }
-    },
-    { passive: false, capture: false },
-  );
-
-  window.addEventListener('pointerdown', stopSmoothScroll, { passive: true, capture: true });
-  window.addEventListener(
-    'keydown',
-    (event) => {
-      if (
-        smoothScroll.rafId &&
-        (event.key === 'PageDown' ||
-          event.key === 'PageUp' ||
-          event.key === 'Home' ||
-          event.key === 'End' ||
-          event.key === 'ArrowDown' ||
-          event.key === 'ArrowUp' ||
-          event.key === ' ')
-      ) {
-        stopSmoothScroll();
-      }
-    },
-    { passive: true, capture: true },
-  );
-
-  // Whisper-quiet opacity reveal for freshly decoded cover art in <main> while scrolling
-  document.addEventListener(
-    'load',
-    (event) => {
-      if (!prefs.animEnabled || REDUCED_MOTION.matches || document.hidden) return;
-      const img = event.target;
-      if (!(img instanceof HTMLImageElement)) return;
-      if (img.naturalWidth < 40 || img.naturalHeight < 40) return;
-      if (!img.closest('main')) return;
-      if (img.dataset.tempoImgFade) return;
-      img.dataset.tempoImgFade = '1';
-      window.setTimeout(() => {
-        if (img.dataset.tempoImgFade === '1') {
-          delete img.dataset.tempoImgFade;
-        }
-      }, 145);
-    },
-    true,
-  );
 
   /* =========================================================================
      Lightweight Mount Loop & Narrowed DOM Observation
@@ -6769,6 +6607,7 @@
         if (dirtySidebar || dirtyTree || dirtyBarMeta) ensureQueueAmbientMounted();
       }
       if (dirtyBarMeta || dirtyTree) {
+        ensureVolumeWheelBound(bar);
         checkTrackTransition(bar);
       }
     });
@@ -6853,6 +6692,7 @@
     const bar = document.querySelector('[data-testid="now-playing-bar"]');
     ensureAmbientMounted(bar);
     ensureQualityMounted(bar);
+    ensureVolumeWheelBound(bar);
     if (bar) {
       ensureScrubFxMounted(bar.querySelector('[data-testid="playback-progressbar"]'));
       apiDiscoveryAttempts++;
@@ -6897,7 +6737,6 @@
   document.addEventListener('visibilitychange', () => {
     window.clearTimeout(hiddenGcTimer);
     if (document.hidden) {
-      stopSmoothScroll();
       hiddenGcTimer = window.setTimeout(() => {
         if (document.hidden) trimSpotifyUiMemory();
       }, 2500);

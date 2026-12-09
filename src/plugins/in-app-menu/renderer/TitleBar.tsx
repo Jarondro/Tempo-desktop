@@ -63,10 +63,15 @@ export const TitleBar = (props: TitleBarProps) => {
     const isNear = event.clientY < 32;
     if (nearTop() !== isNear) setNearTop(isNear);
   };
+  let wasScrolled = false;
   const updateScroll = (event: Event) => {
     const layout = event.target;
-    if (layout instanceof HTMLElement && layout.matches('ytmusic-app-layout#layout')) {
-      layout.classList.toggle('content-scrolled', layout.scrollTop > 20);
+    if (layout instanceof HTMLElement && layout.id === 'layout' && layout.tagName === 'YTMUSIC-APP-LAYOUT') {
+      const scrolled = layout.scrollTop > 20;
+      if (scrolled !== wasScrolled) {
+        wasScrolled = scrolled;
+        layout.classList.toggle('content-scrolled', scrolled);
+      }
     }
   };
 
@@ -78,7 +83,7 @@ export const TitleBar = (props: TitleBarProps) => {
     props.ipc.on('window-maximize', refetch);
     props.ipc.on('window-unmaximize', refetch);
     window.addEventListener('mousemove', trackMouse, { passive: true });
-    document.addEventListener('scroll', updateScroll, true);
+    document.addEventListener('scroll', updateScroll, { capture: true, passive: true });
     onCleanup(() => {
       if (isIntegratedWindowsBar) {
         delete document.documentElement.dataset.tempoIntegratedTitlebar;
