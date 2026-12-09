@@ -1180,6 +1180,15 @@
     }
   }
 
+  function tagNavSubtree(nav) {
+    if (!nav) return;
+    const browseBtn = nav.querySelector('form[role="search"] [data-testid="browse-button"]');
+    const browseParent = browseBtn && browseBtn.parentElement;
+    if (browseParent && browseParent.tagName === 'DIV' && browseParent.dataset.tempoBrowseWrap !== 'true') {
+      browseParent.dataset.tempoBrowseWrap = 'true';
+    }
+  }
+
   function ensureNavAmbientMounted() {
     const nav = document.querySelector('#global-nav-bar');
     if (!nav) {
@@ -1189,8 +1198,95 @@
     if (navAmbientWrap.parentElement !== nav) {
       nav.prepend(navAmbientWrap);
     }
+    tagNavSubtree(nav);
     if (!ambientState.lastPaletteKey && !navAmbientLayerA.style.backgroundImage) {
       navAmbientLayerA.style.backgroundImage = buildNavAmbientGradient(DEFAULT_NEUTRAL_PALETTE);
+    }
+  }
+
+  function hasDirectChildTags(el, tagA, tagB) {
+    let foundA = false;
+    let foundB = false;
+    for (let ch = el.firstElementChild; ch; ch = ch.nextElementSibling) {
+      const t = ch.tagName.toLowerCase();
+      if (t === tagA) foundA = true;
+      else if (t === tagB) foundB = true;
+      if (foundA && foundB) return true;
+    }
+    return false;
+  }
+
+  function tagPanelSubtree(panel, panelKind) {
+    if (!panel) return;
+    if (panelKind === 'queue') {
+      const qPanel = panel.querySelector('#queue-panel');
+      if (qPanel) {
+        const headings = qPanel.querySelectorAll('h2[data-encore-id="text"]');
+        for (let i = 0; i < headings.length; i++) {
+          const p = headings[i].parentElement;
+          if (!p || p.tagName !== 'DIV') continue;
+          const btns = p.querySelectorAll('button');
+          for (let j = 0; j < btns.length; j++) {
+            if (btns[j].dataset.tempoQAction !== 'true') btns[j].dataset.tempoQAction = 'true';
+          }
+        }
+      }
+      const imgs = panel.querySelectorAll(
+        '#queue-panel [data-encore-id="listRow"] img[data-testid="entity-image"], #history-panel [data-encore-id="listRow"] img[data-testid="entity-image"]',
+      );
+      for (let i = 0; i < imgs.length; i++) {
+        const img = imgs[i];
+        const row = img.closest('[data-encore-id="listRow"]');
+        const p1 = img.parentElement;
+        if (p1 && p1.tagName === 'DIV' && row && row.contains(p1)) {
+          if (!p1.dataset.tempoArtWrap) p1.dataset.tempoArtWrap = 'inner';
+          const p2 = p1.parentElement;
+          if (p2 && p2.tagName === 'DIV' && p2 !== row && row.contains(p2)) {
+            if (p2.dataset.tempoArtWrap !== 'outer') p2.dataset.tempoArtWrap = 'outer';
+          }
+        }
+      }
+      return;
+    }
+
+    if (panelKind === 'npv') {
+      const btns = panel.querySelectorAll('button:not([data-encore-id])');
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        if (b.dataset.tempoNpvPill !== 'true' && hasDirectChildTags(b, 'svg', 'span')) {
+          b.dataset.tempoNpvPill = 'true';
+        }
+      }
+      const vidImgs = panel.querySelectorAll('[data-testid="video-card-image"]');
+      for (let i = 0; i < vidImgs.length; i++) {
+        const vp = vidImgs[i].parentElement;
+        if (vp && vp.tagName === 'DIV' && vp.dataset.tempoNpvVidwrap !== 'true') {
+          vp.dataset.tempoNpvVidwrap = 'true';
+        }
+      }
+      const bioBtn = panel.querySelector('[data-testid="npv-artist-bio-button"]');
+      const bioWrap = bioBtn && bioBtn.parentElement;
+      if (bioWrap && bioWrap.tagName === 'DIV') {
+        if (bioWrap.dataset.tempoNpvBiowrap !== 'true') bioWrap.dataset.tempoNpvBiowrap = 'true';
+        for (let sib = bioWrap.nextElementSibling; sib; sib = sib.nextElementSibling) {
+          if (sib.tagName === 'DIV' && sib.querySelector('[data-testid="offer-name"]')) {
+            if (sib.dataset.tempoNpvMerch !== 'true') sib.dataset.tempoNpvMerch = 'true';
+          }
+        }
+      }
+      const secImgs = panel.querySelectorAll('section img[data-testid="entity-image"]');
+      for (let i = 0; i < secImgs.length; i++) {
+        const img = secImgs[i];
+        const sec = img.closest('section');
+        const p1 = img.parentElement;
+        if (p1 && p1.tagName === 'DIV' && sec && sec.contains(p1)) {
+          if (p1.dataset.tempoArtWrap !== 'true') p1.dataset.tempoArtWrap = 'true';
+          const p2 = p1.parentElement;
+          if (p2 && p2.tagName === 'DIV' && p2 !== sec && sec.contains(p2)) {
+            if (p2.dataset.tempoArtWrap !== 'true') p2.dataset.tempoArtWrap = 'true';
+          }
+        }
+      }
     }
   }
 
@@ -1273,6 +1369,7 @@
     if (queueAmbientWrap.parentElement !== panel) {
       panel.prepend(queueAmbientWrap);
     }
+    tagPanelSubtree(panel, panelKind);
 
     if (isNpvPanel) {
       const rootChild = panel.querySelector(':scope > div:not(.tempo-sp-queue-ambient)');
@@ -1300,14 +1397,94 @@
     }
   }
 
+  let observedLibraryRoot = null;
+  let libraryTagFrame = 0;
+  function tagLibrarySubtree(root) {
+    const lib =
+      (root && root.classList && root.classList.contains('YourLibraryX')
+        ? root
+        : root && root.querySelector('.YourLibraryX')) ||
+      document.querySelector('#Desktop_LeftSidebar_Id .YourLibraryX');
+    if (!lib) return;
+
+    const hdrBtns = lib.querySelectorAll('header button:not([data-encore-id])');
+    for (let i = 0; i < hdrBtns.length; i++) {
+      const b = hdrBtns[i];
+      if (b.dataset.tempoLibCreate !== 'true' && hasDirectChildTags(b, 'svg', 'span')) {
+        b.dataset.tempoLibCreate = 'true';
+      }
+    }
+
+    const rows = lib.querySelectorAll('[data-encore-id="listRow"]');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const hasCurrent = Boolean(row.querySelector('[aria-current="page"]'));
+      if (hasCurrent) {
+        if (row.dataset.tempoLibActive !== 'true') row.dataset.tempoLibActive = 'true';
+      } else if (row.dataset.tempoLibActive) {
+        delete row.dataset.tempoLibActive;
+      }
+
+      const entityImg = row.querySelector('img[data-testid="entity-image"]');
+      if (entityImg) {
+        if (row.dataset.tempoLibNoimg) delete row.dataset.tempoLibNoimg;
+        const isArtist = Boolean(row.querySelector('[id*="spotify:artist:"]'));
+        const imgParent = entityImg.parentElement;
+        if (imgParent && imgParent.tagName === 'DIV') {
+          if (!isArtist) {
+            if (imgParent.dataset.tempoLibArtwrap !== 'true') {
+              imgParent.dataset.tempoLibArtwrap = 'true';
+            }
+          } else if (imgParent.dataset.tempoLibArtwrap) {
+            delete imgParent.dataset.tempoLibArtwrap;
+          }
+        }
+      } else if (!row.querySelector('img')) {
+        if (row.dataset.tempoLibNoimg !== 'true') row.dataset.tempoLibNoimg = 'true';
+      } else if (row.dataset.tempoLibNoimg) {
+        delete row.dataset.tempoLibNoimg;
+      }
+    }
+  }
+
+  const libraryTagObserver = new MutationObserver(() => {
+    if (libraryTagFrame || document.hidden) return;
+    libraryTagFrame = requestAnimationFrame(() => {
+      libraryTagFrame = 0;
+      if (observedLibraryRoot && observedLibraryRoot.isConnected) {
+        tagLibrarySubtree(observedLibraryRoot);
+      }
+    });
+  });
+
   function ensureLibraryAmbientMounted() {
     const shell = document.querySelector('#Desktop_LeftSidebar_Id > nav > div');
     if (!shell) {
       if (libraryAmbientWrap.isConnected) libraryAmbientWrap.remove();
+      if (observedLibraryRoot) {
+        libraryTagObserver.disconnect();
+        observedLibraryRoot = null;
+      }
       return;
     }
     if (libraryAmbientWrap.parentElement !== shell) {
       shell.prepend(libraryAmbientWrap);
+    }
+    const lib = shell.querySelector('.YourLibraryX');
+    if (lib) {
+      if (observedLibraryRoot !== lib) {
+        libraryTagObserver.disconnect();
+        observedLibraryRoot = lib;
+        try {
+          libraryTagObserver.observe(lib, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['aria-current'],
+          });
+        } catch {}
+      }
+      tagLibrarySubtree(lib);
     }
     const activeLibLayer =
       ambientState.activeLayerIndex === 0 ? libraryAmbientLayerA : libraryAmbientLayerB;
@@ -3635,7 +3812,7 @@
       color: var(--tempo-sp-accent) !important;
     }
 
-    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] div:has(> [data-testid="browse-button"]) {
+    html:not([data-tempo-anim="off"]) #global-nav-bar form[role="search"] [data-tempo-browse-wrap="true"] {
       border-inline-start-color: rgba(255, 255, 255, 0.11) !important;
       border-left-color: rgba(255, 255, 255, 0.11) !important;
     }
@@ -3848,7 +4025,7 @@
     }
 
     /* Clear-queue / secondary section action buttons inside Queue */
-    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button {
+    html:not([data-tempo-anim="off"]) #queue-panel button[data-tempo-q-action="true"] {
       padding: 4px 10px !important;
       border: 1px solid rgba(255, 255, 255, 0.09) !important;
       border-radius: 9999px !important;
@@ -3859,13 +4036,13 @@
       transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 140ms var(--tempo-ease-out) !important;
     }
 
-    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button:hover {
+    html:not([data-tempo-anim="off"]) #queue-panel button[data-tempo-q-action="true"]:hover {
       background-color: rgba(255, 255, 255, 0.1) !important;
       border-color: rgba(255, 255, 255, 0.16) !important;
       color: #ffffff !important;
     }
 
-    html:not([data-tempo-anim="off"]) #queue-panel div:has(> h2[data-encore-id="text"]) button:active {
+    html:not([data-tempo-anim="off"]) #queue-panel button[data-tempo-q-action="true"]:active {
       transform: scale(0.96);
     }
 
@@ -3942,13 +4119,12 @@
     }
 
     /* Crisp artwork & hover-overlay rounding across Queue & History */
-    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> img[data-testid="entity-image"]),
-    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> div > img[data-testid="entity-image"]) {
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] [data-tempo-art-wrap] {
       border-radius: 7px !important;
       overflow: hidden !important;
     }
 
-    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] div:has(> div > img[data-testid="entity-image"]) {
+    html:not([data-tempo-anim="off"]) :is(#queue-panel, #history-panel) [data-encore-id="listRow"] [data-tempo-art-wrap="outer"] {
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
     }
 
@@ -4067,7 +4243,7 @@
     }
 
     /* Switch to Audio / Switch to Video smoked obsidian pill (zero live-video backdrop-filter readback) */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span) {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button[data-tempo-npv-pill="true"] {
       border-radius: 9999px !important;
       background-color: rgba(16, 16, 20, 0.84) !important;
       box-shadow:
@@ -4078,7 +4254,7 @@
       transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 160ms var(--tempo-ease-out) !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span):hover {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button[data-tempo-npv-pill="true"]:hover {
       background-color: rgba(28, 28, 34, 0.78) !important;
       box-shadow:
         inset 0 0 0 1px rgba(255, 255, 255, 0.19),
@@ -4087,7 +4263,7 @@
       color: #ffffff !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button:not([data-encore-id]):has(> svg):has(> span):active {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] button[data-tempo-npv-pill="true"]:active {
       transform: scale(0.975);
     }
 
@@ -4102,7 +4278,7 @@
       box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.055) !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="video-card-image"]) {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-tempo-npv-vidwrap="true"] {
       border-radius: 9px !important;
       overflow: hidden !important;
       box-shadow: 0 6px 16px rgba(0, 0, 0, 0.42);
@@ -4137,7 +4313,7 @@
     }
 
     /* About the Artist card — unified smoked obsidian surface + seamless photo-to-bio fade */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-tempo-npv-biowrap="true"] {
       background-color: transparent !important;
       border-radius: 14px !important;
     }
@@ -4181,7 +4357,7 @@
 
     /* Credits, Merch & Next-in-Queue cards — consistent smoked obsidian elevation */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section,
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) ~ div:has([data-testid="offer-name"]) {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-tempo-npv-merch="true"] {
       border-radius: 14px !important;
       background-color: rgba(255, 255, 255, 0.036) !important;
       background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.022) 0%, transparent 48%) !important;
@@ -4201,7 +4377,7 @@
     }
 
     /* Merch thumbnails rounded cleanly to match Queue artwork */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] div:has(> [data-testid="npv-artist-bio-button"]) ~ div:has([data-testid="offer-name"]) img {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] [data-tempo-npv-merch="true"] img {
       border-radius: 7px !important;
     }
 
@@ -4218,8 +4394,7 @@
     }
 
     /* Mini Next-in-Queue track row inside NPV — match Queue artwork & hover feel */
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section div:has(> img[data-testid="entity-image"]),
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section div:has(> div > img[data-testid="entity-image"]) {
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel="npv"] section [data-tempo-art-wrap="true"] {
       border-radius: 7px !important;
       overflow: hidden !important;
     }
@@ -4307,7 +4482,7 @@
       color: #f3f3f6 !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span) {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button[data-tempo-lib-create="true"] {
       border-radius: 9999px !important;
       background-color: rgba(255, 255, 255, 0.062) !important;
       box-shadow:
@@ -4318,7 +4493,7 @@
       transition: background-color 150ms ease, box-shadow 160ms ease, color 150ms ease, transform 150ms ease !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span):hover {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button[data-tempo-lib-create="true"]:hover {
       background-color: rgba(255, 255, 255, 0.112) !important;
       box-shadow:
         inset 0 0 0 1px rgba(255, 255, 255, 0.155),
@@ -4327,7 +4502,7 @@
       color: #ffffff !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button:not([data-encore-id]):has(> svg):has(> span):active {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX header button[data-tempo-lib-create="true"]:active {
       transform: scale(0.97);
     }
 
@@ -4417,7 +4592,7 @@
       transition-duration: 75ms !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:is([aria-selected="true"], [aria-current="page"], :has([aria-current="page"])) {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:is([aria-selected="true"], [aria-current="page"], [data-tempo-lib-active="true"]) {
       background-color: rgba(255, 255, 255, 0.075) !important;
       box-shadow:
         inset 0 0 0 1px rgba(255, 255, 255, 0.078),
@@ -4425,7 +4600,7 @@
     }
 
     /* Artwork rounding: 7px ONLY on non-artist rows so circular 50% artist avatars stay circular! */
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has([id*="spotify:artist:"])) div:has(> img[data-testid="entity-image"]) {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"] [data-tempo-lib-artwrap="true"] {
       border-radius: 7px !important;
       overflow: hidden !important;
     }
@@ -4440,7 +4615,7 @@
     }
 
     /* Refine empty-playlist square icon placeholders (replace flat #282828 with smoked obsidian) */
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has(img)) [class*="header-side-flex"] > div > div {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"][data-tempo-lib-noimg="true"] [class*="header-side-flex"] > div > div {
       border-radius: 7px !important;
       overflow: hidden !important;
       background-color: rgba(255, 255, 255, 0.052) !important;
@@ -4449,7 +4624,7 @@
         0 3px 10px rgba(0, 0, 0, 0.34) !important;
     }
 
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"]:not(:has(img)) [class*="header-side-flex"] > div > div > div {
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id .YourLibraryX [data-encore-id="listRow"][data-tempo-lib-noimg="true"] [class*="header-side-flex"] > div > div > div {
       background-color: transparent !important;
     }
 
@@ -5501,6 +5676,8 @@
 
     .tempo-sp-tooltip {
       position: fixed;
+      left: 0;
+      top: 0;
       z-index: 999999;
       contain: layout style;
       display: inline-flex;
@@ -5518,19 +5695,18 @@
       pointer-events: none;
       opacity: 0;
       transform-origin: center bottom;
-      transform: translate(-50%, 5px) scale(0.92) rotate(var(--tempo-tip-tilt, 0deg));
+      transform: translate3d(var(--tempo-tip-x, -9999px), var(--tempo-tip-y, -9999px), 0) translate(-50%, 5px) scale(0.92) rotate(var(--tempo-tip-tilt, 0deg));
       transition:
         opacity 140ms ease,
-        transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
         border-color 180ms ease,
         box-shadow 180ms ease;
       white-space: nowrap;
-      will-change: transform, left, opacity;
+      will-change: transform, opacity;
     }
 
     .tempo-sp-tooltip[data-visible="true"] {
       opacity: 1;
-      transform: translate(-50%, 0) scale(1) rotate(var(--tempo-tip-tilt, 0deg));
+      transform: translate3d(var(--tempo-tip-x, -9999px), var(--tempo-tip-y, -9999px), 0) translate(-50%, 0) scale(1) rotate(var(--tempo-tip-tilt, 0deg));
     }
 
     .tempo-sp-tooltip[data-scrubbing="true"] {
@@ -5538,7 +5714,7 @@
       box-shadow:
         0 10px 26px rgba(0, 0, 0, 0.66),
         0 0 16px rgba(var(--tempo-sp-accent-rgb), 0.22);
-      transform: translate(-50%, -4px) scale(1.06) rotate(var(--tempo-tip-tilt, 0deg));
+      transform: translate3d(var(--tempo-tip-x, -9999px), var(--tempo-tip-y, -9999px), 0) translate(-50%, -4px) scale(1.06) rotate(var(--tempo-tip-tilt, 0deg));
       transition:
         opacity 120ms ease,
         border-color 160ms ease,
@@ -5816,13 +5992,19 @@
   progressTip.className = 'tempo-sp-tooltip';
   const progressTipTime = document.createElement('span');
   progressTipTime.className = 'tempo-sp-tooltip-time';
+  const progressTipTimeText = document.createTextNode('');
+  progressTipTime.append(progressTipTimeText);
   const progressTipDelta = document.createElement('span');
   progressTipDelta.className = 'tempo-sp-tooltip-delta';
+  const progressTipDeltaText = document.createTextNode('');
+  progressTipDelta.append(progressTipDeltaText);
   progressTipDelta.hidden = true;
   progressTip.append(progressTipTime, progressTipDelta);
 
   const volumeTip = document.createElement('div');
   volumeTip.className = 'tempo-sp-tooltip';
+  const volumeTipText = document.createTextNode('');
+  volumeTip.append(volumeTipText);
 
   // Reusable GPU-composited progress bar FX overlays (shimmer, hover caret, seek pulse)
   const scrubFxWrap = document.createElement('div');
@@ -5843,7 +6025,6 @@
   let seekSettleTimer = 0;
   let seekGlideTimer = 0;
   let clickTipHoldTimer = 0;
-  let volGlideTimer = 0;
 
   function ensureScrubFxMounted(bar) {
     if (!bar) return;
@@ -6011,20 +6192,31 @@
     if (!prefs.animEnabled) return;
     ensureTooltips();
     const clampedX = Math.max(36, Math.min(window.innerWidth - 36, x));
+    const clampedY = Math.max(8, y - 28);
     if (tip === progressTip) {
-      if (progressTipTime.textContent !== text) progressTipTime.textContent = text;
+      if (progressTipTimeText.nodeValue !== text) progressTipTimeText.nodeValue = text;
       if (deltaText) {
-        if (progressTipDelta.textContent !== deltaText) progressTipDelta.textContent = deltaText;
-        progressTipDelta.hidden = false;
+        if (progressTipDeltaText.nodeValue !== deltaText) progressTipDeltaText.nodeValue = deltaText;
+        if (progressTipDelta.hidden) progressTipDelta.hidden = false;
       } else if (!progressTipDelta.hidden) {
         progressTipDelta.hidden = true;
       }
-    } else if (tip.textContent !== text) {
-      tip.textContent = text;
+    } else if (volumeTipText.nodeValue !== text) {
+      volumeTipText.nodeValue = text;
     }
-    tip.style.left = `${clampedX.toFixed(1)}px`;
-    tip.style.top = `${Math.max(8, y - 28)}px`;
-    tip.dataset.visible = 'true';
+    const nextX = `${clampedX.toFixed(1)}px`;
+    const nextY = `${clampedY.toFixed(1)}px`;
+    if (tip._tempoLastX !== nextX) {
+      tip._tempoLastX = nextX;
+      tip.style.setProperty('--tempo-tip-x', nextX);
+    }
+    if (tip._tempoLastY !== nextY) {
+      tip._tempoLastY = nextY;
+      tip.style.setProperty('--tempo-tip-y', nextY);
+    }
+    if (tip.dataset.visible !== 'true') {
+      tip.dataset.visible = 'true';
+    }
   }
 
   function hideTip(tip) {
@@ -6161,6 +6353,310 @@
     positionTip(progressTip, clampedX, rect.top, formatSeconds(ratio * totalSec), '');
   }
 
+  /* =========================================================================
+     180 FPS Real-Time Volume Drag Engine
+     Spotify's VolumeBar defines `useCallback(() => <VolumeIcon volume={W}/>, [e, W])`
+     as an inline React component type, causing React to unmount & remount
+     <svg id="volume-icon"> on EVERY pixel of pointermove during drag.
+     Each SVG remount triggers Blink's global :has() style invalidation across
+     all ~8,600 DOM nodes (50-120ms/move).
+     While dragging, we keep Spotify in `shouldDragValueBeUsed = true` (so W stays
+     constant and <svg id="volume-icon"> NEVER remounts), render the track fill,
+     handle & GPU tooltip at native 180 FPS via rAF, and drive live audio volume
+     at 40 Hz directly through Spotify's native volume helper — committing cleanly
+     through Spotify's native pointerup on release.
+     ========================================================================= */
+  let volTipTimer = 0;
+  let cachedVolHelper = null;
+  function findVolumeHelper(volBar) {
+    if (cachedVolHelper && typeof cachedVolHelper.setVolume === 'function') {
+      return cachedVolHelper;
+    }
+    if (!volBar) return null;
+    try {
+      const fk = Object.keys(volBar).find((k) => k.startsWith('__reactFiber'));
+      if (!fk) return null;
+      let f = volBar[fk];
+      for (let depth = 0; depth < 8 && f; depth++, f = f.return) {
+        let h = f.memoizedState;
+        for (let hi = 0; hi < 24 && h; hi++, h = h.next) {
+          const st = h.memoizedState;
+          if (
+            Array.isArray(st) &&
+            st.length === 2 &&
+            typeof st[0] === 'function' &&
+            Array.isArray(st[1])
+          ) {
+            const dep = st[1][0];
+            if (dep && typeof dep === 'object' && typeof dep.setVolume === 'function') {
+              cachedVolHelper = dep;
+              return dep;
+            }
+          }
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  const volDrag = {
+    active: false,
+    bypassing: false,
+    moved: false,
+    volBar: null,
+    trackEl: null,
+    handleEl: null,
+    rect: null,
+    helper: null,
+    pointerId: 1,
+    lastRatio: 0,
+    lastAudioRatio: -1,
+    lastAudioTs: 0,
+    lastClientX: 0,
+    lastClientY: 0,
+    rafId: 0,
+    audioTimer: 0,
+    fallbackTimer: 0,
+  };
+
+  function applyVolDragVisual(ratio) {
+    const pct = `${(ratio * 100).toFixed(3)}%`;
+    if (volDrag.trackEl) {
+      volDrag.trackEl.style.setProperty('--progress-bar-transform', pct);
+    }
+    if (volDrag.handleEl) {
+      volDrag.handleEl.style.left = pct;
+    }
+    if (prefs.animEnabled && volDrag.rect) {
+      positionTip(
+        volumeTip,
+        volDrag.rect.left + ratio * volDrag.rect.width,
+        volDrag.rect.top,
+        `${Math.round(ratio * 100)} %`,
+      );
+    }
+  }
+
+  function flushVolDragVisual() {
+    volDrag.rafId = 0;
+    if (!volDrag.active) return;
+    applyVolDragVisual(volDrag.lastRatio);
+  }
+
+  function commitVolDragAudio(ratio) {
+    if (!volDrag.helper) return;
+    volDrag.lastAudioTs = performance.now();
+    volDrag.lastAudioRatio = ratio;
+    try {
+      volDrag.helper.setVolume(ratio);
+    } catch {
+      cachedVolHelper = null;
+      volDrag.helper = null;
+    }
+  }
+
+  function finishVolumeDrag(event, synthesizeRelease) {
+    if (!volDrag.active) return;
+    if (volDrag.rafId) {
+      cancelAnimationFrame(volDrag.rafId);
+      volDrag.rafId = 0;
+    }
+    if (volDrag.audioTimer) {
+      window.clearTimeout(volDrag.audioTimer);
+      volDrag.audioTimer = 0;
+    }
+    if (volDrag.fallbackTimer) {
+      window.clearTimeout(volDrag.fallbackTimer);
+      volDrag.fallbackTimer = 0;
+    }
+
+    const vBar = volDrag.volBar;
+    const trackEl = volDrag.trackEl;
+    const wasMoved = volDrag.moved;
+    const finalX =
+      event && typeof event.clientX === 'number' ? event.clientX : volDrag.lastClientX;
+    const finalY =
+      event && typeof event.clientY === 'number' ? event.clientY : volDrag.lastClientY;
+    let finalRatio = volDrag.lastRatio;
+    if (volDrag.rect && volDrag.rect.width > 0 && typeof finalX === 'number') {
+      finalRatio = Math.max(0, Math.min(1, (finalX - volDrag.rect.left) / volDrag.rect.width));
+    }
+
+    if (wasMoved) {
+      applyVolDragVisual(finalRatio);
+      if (volDrag.helper && Math.abs(finalRatio - volDrag.lastAudioRatio) > 0.0005) {
+        commitVolDragAudio(finalRatio);
+      }
+    }
+
+    volDrag.active = false;
+    volDrag.moved = false;
+    volDrag.volBar = null;
+    volDrag.trackEl = null;
+    volDrag.handleEl = null;
+    volDrag.rect = null;
+    volDrag.helper = null;
+
+    if (vBar) {
+      delete vBar.dataset.tempoScrubbing;
+      delete vBar.dataset.tempoSeekGlide;
+    }
+    scrubPhys.volTrackRect = null;
+    hideTip(volumeTip);
+
+    if (synthesizeRelease && trackEl && trackEl.isConnected) {
+      volDrag.bypassing = true;
+      try {
+        window.dispatchEvent(
+          new PointerEvent('pointerup', {
+            bubbles: true,
+            cancelable: true,
+            clientX: finalX,
+            clientY: finalY,
+            button: 0,
+            buttons: 0,
+            pointerId: volDrag.pointerId || 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+          }),
+        );
+      } catch {} finally {
+        volDrag.bypassing = false;
+      }
+    }
+  }
+
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.button !== 0 || volDrag.bypassing) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const vSliderHit =
+        target &&
+        target.closest(
+          '[data-testid="volume-bar"] [data-testid="progress-bar"], [data-testid="volume-bar"] input[type="range"]',
+        );
+      const vBar = vSliderHit ? target.closest('[data-testid="volume-bar"]') : null;
+      if (!vBar) return;
+
+      const trackEl = vBar.querySelector('[data-testid="progress-bar"]');
+      const rect = readProgressTrackRect(vBar);
+      if (!trackEl || !rect) return;
+
+      const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+      volDrag.active = true;
+      volDrag.moved = false;
+      volDrag.volBar = vBar;
+      volDrag.trackEl = trackEl;
+      volDrag.handleEl = trackEl.querySelector('[data-testid="progress-bar-handle"]');
+      volDrag.rect = rect;
+      volDrag.helper = findVolumeHelper(vBar);
+      volDrag.pointerId = event.pointerId || 1;
+      volDrag.lastRatio = ratio;
+      volDrag.lastAudioRatio = ratio;
+      volDrag.lastAudioTs = performance.now();
+      volDrag.lastClientX = event.clientX;
+      volDrag.lastClientY = event.clientY;
+      scrubPhys.volTrackRect = rect;
+
+      window.clearTimeout(volTipTimer);
+      volTipTimer = 0;
+      delete vBar.dataset.tempoSeekGlide;
+      if (prefs.animEnabled) {
+        vBar.dataset.tempoScrubbing = 'true';
+        positionTip(volumeTip, rect.left + ratio * rect.width, rect.top, `${Math.round(ratio * 100)} %`);
+      }
+    },
+    true,
+  );
+
+  const onVolDragMove = (event) => {
+    if (!volDrag.active || volDrag.bypassing) return;
+    if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+      finishVolumeDrag(event, true);
+      return;
+    }
+    event.stopImmediatePropagation();
+    const rect = volDrag.rect;
+    if (!rect || rect.width <= 0) return;
+
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    volDrag.moved = true;
+    volDrag.lastRatio = ratio;
+    volDrag.lastClientX = event.clientX;
+    volDrag.lastClientY = event.clientY;
+
+    if (!volDrag.rafId) {
+      volDrag.rafId = requestAnimationFrame(flushVolDragVisual);
+    }
+
+    if (volDrag.helper) {
+      const now = performance.now();
+      const atEdge = (ratio === 0 || ratio === 1) && ratio !== volDrag.lastAudioRatio;
+      if (atEdge || (now - volDrag.lastAudioTs >= 25 && Math.abs(ratio - volDrag.lastAudioRatio) >= 0.004)) {
+        if (volDrag.audioTimer) {
+          window.clearTimeout(volDrag.audioTimer);
+          volDrag.audioTimer = 0;
+        }
+        commitVolDragAudio(ratio);
+      } else if (!volDrag.audioTimer) {
+        volDrag.audioTimer = window.setTimeout(() => {
+          volDrag.audioTimer = 0;
+          if (volDrag.active && Math.abs(volDrag.lastRatio - volDrag.lastAudioRatio) >= 0.002) {
+            commitVolDragAudio(volDrag.lastRatio);
+          }
+        }, 25);
+      }
+    } else if (!volDrag.fallbackTimer && volDrag.trackEl) {
+      // Graceful fallback if Spotify ever alters VolumeBar React fiber hooks
+      volDrag.fallbackTimer = window.setTimeout(() => {
+        volDrag.fallbackTimer = 0;
+        if (!volDrag.active || !volDrag.trackEl || !volDrag.trackEl.isConnected) return;
+        volDrag.bypassing = true;
+        try {
+          volDrag.trackEl.dispatchEvent(
+            new PointerEvent('pointermove', {
+              bubbles: true,
+              cancelable: true,
+              clientX: volDrag.lastClientX,
+              clientY: volDrag.lastClientY,
+              button: 0,
+              buttons: 1,
+              pointerId: volDrag.pointerId || 1,
+              pointerType: 'mouse',
+              isPrimary: true,
+            }),
+          );
+        } catch {} finally {
+          volDrag.bypassing = false;
+        }
+      }, 90);
+    }
+  };
+  window.addEventListener('pointermove', onVolDragMove, true);
+  window.addEventListener('mousemove', onVolDragMove, true);
+
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      if (!volDrag.active || volDrag.bypassing) return;
+      finishVolumeDrag(event, false);
+    },
+    true,
+  );
+  window.addEventListener(
+    'pointercancel',
+    (event) => {
+      if (!volDrag.active || volDrag.bypassing) return;
+      finishVolumeDrag(event, true);
+    },
+    true,
+  );
+  window.addEventListener('blur', () => {
+    if (!volDrag.active) return;
+    finishVolumeDrag(null, true);
+  });
+
   function updateVolumeTip(volBar, clientX, useCachedRect) {
     const rect = (useCachedRect && scrubPhys.volTrackRect) || readProgressTrackRect(volBar);
     if (!rect || rect.width <= 0) return;
@@ -6183,6 +6679,7 @@
     hoverMoveFrame = 0;
     const ev = pendingHoverEvent;
     pendingHoverEvent = null;
+    if (volDrag.active) return;
     if (!ev || !prefs.animEnabled) {
       hideTip(progressTip);
       hideTip(volumeTip);
@@ -6203,9 +6700,6 @@
         if (scrubPhys.didDrag) {
           updateProgressTip(activeScrubEl, ev.clientX, true);
         }
-      } else if (activeScrubType === 'volume') {
-        scrubPhys.didDrag = true;
-        updateVolumeTip(activeScrubEl, ev.clientX, true);
       }
       return;
     }
@@ -6237,6 +6731,7 @@
   document.addEventListener(
     'pointermove',
     (event) => {
+      if (volDrag.active) return;
       // Skip rAF + deep closest() walks whenever moving across the upper main viewport
       // while not scrubbing and no bar tooltip is open.
       if (
@@ -6326,25 +6821,6 @@
         }
         return;
       }
-      const vSliderHit =
-        target &&
-        target.closest(
-          '[data-testid="volume-bar"] [data-testid="progress-bar"], [data-testid="volume-bar"] input[type="range"]',
-        );
-      const vBar = vSliderHit ? target.closest('[data-testid="volume-bar"]') : null;
-      if (vBar) {
-        activeScrubType = 'volume';
-        activeScrubEl = vBar;
-        scrubPhys.downX = event.clientX;
-        scrubPhys.didDrag = false;
-        scrubPhys.volTrackRect = readProgressTrackRect(vBar);
-        window.clearTimeout(volGlideTimer);
-        window.clearTimeout(volTipTimer);
-        volTipTimer = 0;
-        delete vBar.dataset.tempoSeekGlide;
-        vBar.dataset.tempoScrubbing = 'true';
-        updateVolumeTip(vBar, event.clientX, true);
-      }
     },
     true,
   );
@@ -6400,10 +6876,6 @@
       }
       scrubPhys.trackRect = null;
       scrubPhys.startSec = -1;
-    } else if (endedType === 'volume') {
-      delete endedEl.dataset.tempoSeekGlide;
-      scrubPhys.volTrackRect = null;
-      hideTip(volumeTip);
     }
 
     activeScrubEl = null;
@@ -6414,7 +6886,6 @@
   window.addEventListener('pointercancel', endScrub, true);
   window.addEventListener('blur', endScrub);
 
-  let volTipTimer = 0;
   let lastWheelVol = -1;
   let lastWheelVolAt = 0;
   let boundVolumeWheelEl = null;
@@ -6428,6 +6899,7 @@
     if (rect.width <= 0) return;
 
     event.preventDefault();
+    event.stopPropagation();
     const now = performance.now();
     let current = 0.5;
     if (lastWheelVol >= 0 && now - lastWheelVolAt < 220) {
@@ -6447,8 +6919,22 @@
     const clickX = rect.left + next * rect.width;
     const clickY = rect.top + rect.height / 2;
 
-    track.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
-    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0 }));
+    const helper = findVolumeHelper(volBar);
+    if (helper) {
+      try {
+        helper.setVolume(next);
+      } catch {
+        cachedVolHelper = null;
+      }
+    } else {
+      volDrag.bypassing = true;
+      try {
+        track.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: clickX, clientY: clickY, button: 0, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+      } catch {} finally {
+        volDrag.bypassing = false;
+      }
+    }
 
     positionTip(volumeTip, clickX, rect.top, `${Math.round(next * 100)} %`);
     window.clearTimeout(volTipTimer);
