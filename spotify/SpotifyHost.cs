@@ -78,6 +78,8 @@ internal sealed class SpotifyHost : Form
     private readonly ToolTip tips = new ToolTip();
     private readonly FlowLayoutPanel recovery = new FlowLayoutPanel();
     private readonly System.Windows.Forms.Timer follow = new System.Windows.Forms.Timer();
+    private readonly System.Windows.Forms.Timer dragVerifyTimer = new System.Windows.Forms.Timer();
+    private readonly System.Windows.Forms.Timer manualDragTimer = new System.Windows.Forms.Timer();
     private readonly NativeSpotifyController nativeController = new NativeSpotifyController();
 
     private Button retryButton;
@@ -88,6 +90,12 @@ internal sealed class SpotifyHost : Form
     private bool wasVisible;
     private bool wasForeground;
     private bool wasMouseDown;
+    private bool manualDragActive;
+    private int manualDragOffsetX;
+    private int manualDragOffsetY;
+    private PointStruct manualDragStartPt;
+    private PointStruct manualDragLastPt;
+    private bool manualDragLeftTopZone;
     private TcpListener dragBridgeListener;
     private volatile bool dragBridgeRunning;
     private long suppressFocusUntilMs;
@@ -157,6 +165,8 @@ internal sealed class SpotifyHost : Form
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(PointStruct pt, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
@@ -164,6 +174,8 @@ internal sealed class SpotifyHost : Form
     private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
     [DllImport("user32.dll")]
     private static extern int SetWindowRgn(IntPtr window, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")]
@@ -174,6 +186,14 @@ internal sealed class SpotifyHost : Form
     private static extern bool DeleteObject(IntPtr obj);
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(PointStruct pt);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint gaFlags);
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("user32.dll")]
     private static extern IntPtr GetTopWindow(IntPtr window);
     [DllImport("user32.dll")]
@@ -203,10 +223,17 @@ internal sealed class SpotifyHost : Form
 
     private const int SW_HIDE = 0;
     private const int SW_SHOWNORMAL = 1;
+    private const int SW_SHOWMAXIMIZED = 3;
     private const int SW_SHOWNA = 8;
+    private const int SW_RESTORE = 9;
+    private const uint MONITOR_DEFAULTTOPRIMARY = 1;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const uint GA_ROOT = 2;
+    private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+    private const uint WM_NULL = 0x0000;
     private const int VK_LBUTTON = 0x01;
     private const int VK_RBUTTON = 0x02;
     private const int SM_SWAPBUTTON = 23;
@@ -424,6 +451,10 @@ internal sealed class SpotifyHost : Form
 
         follow.Interval = 50;
         follow.Tick += (sender, args) => UpdateActivation();
+        dragVerifyTimer.Interval = 20;
+        dragVerifyTimer.Tick += (sender, args) => OnVerifyNativeDrag();
+        manualDragTimer.Interval = 8;
+        manualDragTimer.Tick += (sender, args) => OnManualDragTick();
         Load += async (sender, args) =>
         {
             ShowWindow(Handle, SW_HIDE);
@@ -435,6 +466,7 @@ internal sealed class SpotifyHost : Form
         FormClosing += (sender, args) =>
         {
             closingHost = true;
+            StopManualParentDrag(snapIfAtTop: false);
             StopDragBridge();
             follow.Stop();
             nativeController.Shutdown();
@@ -442,8 +474,11 @@ internal sealed class SpotifyHost : Form
         FormClosed += (sender, args) =>
         {
             closingHost = true;
+            StopManualParentDrag(snapIfAtTop: false);
             StopDragBridge();
             follow.Dispose();
+            dragVerifyTimer.Dispose();
+            manualDragTimer.Dispose();
             tips.Dispose();
             nativeController.Dispose();
         };
@@ -582,6 +617,7 @@ internal sealed class SpotifyHost : Form
         const string okResponse =
             "HTTP/1.1 204 No Content\r\n" +
             "Access-Control-Allow-Origin: https://xpui.app.spotify.com\r\n" +
+            "Access-Control-Allow-Methods: POST, OPTIONS\r\n" +
             "Access-Control-Allow-Private-Network: true\r\n" +
             "Connection: close\r\n\r\n";
         byte[] okBytes = Encoding.ASCII.GetBytes(okResponse);
@@ -606,16 +642,24 @@ internal sealed class SpotifyHost : Form
                     client.ReceiveTimeout = 400;
                     client.SendTimeout = 400;
                     var stream = client.GetStream();
-                    byte[] buf = new byte[1024];
-                    int read = stream.Read(buf, 0, buf.Length);
-                    if (read > 0)
+                    byte[] buf = new byte[4096];
+                    int totalRead = 0;
+                    while (totalRead < buf.Length)
                     {
-                        string req = Encoding.ASCII.GetString(buf, 0, read);
+                        int n = stream.Read(buf, totalRead, buf.Length - totalRead);
+                        if (n <= 0) break;
+                        totalRead += n;
+                        string partial = Encoding.ASCII.GetString(buf, 0, totalRead);
+                        if (partial.IndexOf("\r\n\r\n", StringComparison.Ordinal) >= 0) break;
+                    }
+                    if (totalRead > 0)
+                    {
+                        string req = Encoding.ASCII.GetString(buf, 0, totalRead);
                         bool validOrigin =
                             req.IndexOf("xpui.app.spotify.com", StringComparison.OrdinalIgnoreCase) >= 0;
                         if (validOrigin)
                         {
-                            if (req.StartsWith("POST /drag ", StringComparison.Ordinal))
+                            if (req.StartsWith("POST /drag", StringComparison.Ordinal))
                             {
                                 try
                                 {
@@ -624,7 +668,7 @@ internal sealed class SpotifyHost : Form
                                 }
                                 catch { }
                             }
-                            else if (req.StartsWith("POST /dblclick ", StringComparison.Ordinal))
+                            else if (req.StartsWith("POST /dblclick", StringComparison.Ordinal))
                             {
                                 try
                                 {
@@ -673,6 +717,27 @@ internal sealed class SpotifyHost : Form
         return pt.Y < bounds.Top + captionBarH;
     }
 
+    private void FlushParentMessageQueue(uint timeoutMs = 80)
+    {
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return;
+        IntPtr ignored;
+        SendMessageTimeout(parent, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, timeoutMs, out ignored);
+    }
+
+    private bool EnsureParentForegroundForCaptionAction(PointStruct pt)
+    {
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return false;
+        if (GetForegroundWindow() == parent) return true;
+
+        IntPtr hitWnd = WindowFromPoint(pt);
+        if (hitWnd == IntPtr.Zero) return false;
+        IntPtr root = GetAncestor(hitWnd, GA_ROOT);
+        if (root != parent && hitWnd != parent && !IsChild(parent, hitWnd)) return false;
+
+        SetForegroundWindow(parent);
+        return true;
+    }
+
     private void RestoreMaximizedParentUnderCursor(PointStruct pt)
     {
         Rect hostRect;
@@ -682,48 +747,72 @@ internal sealed class SpotifyHost : Form
         int hostW = Math.Max(1, hostRect.Right - hostRect.Left);
         int capH = (int)Math.Ceiling(64.0 * scale);
         double ratioX = Math.Max(0.08, Math.Min(0.92, (double)(pt.X - hostRect.Left) / hostW));
-        int minOffY = (int)Math.Ceiling(12.0 * scale);
-        int maxOffY = Math.Max(minOffY, capH - (int)Math.Ceiling(10.0 * scale));
+        int minOffY = (int)Math.Ceiling(14.0 * scale);
+        int maxOffY = Math.Max(minOffY, capH - (int)Math.Ceiling(12.0 * scale));
         int offsetY = Math.Max(minOffY, Math.Min(maxOffY, pt.Y - hostRect.Top));
 
         var mi = new MonitorInfo();
         mi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
-        IntPtr hMon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
+        IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (hMon == IntPtr.Zero) hMon = MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST);
         bool hasMonitor = hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi);
         int workW = hasMonitor ? Math.Max(640, mi.rcWork.Right - mi.rcWork.Left) : hostW;
         int workH = hasMonitor ? Math.Max(480, mi.rcWork.Bottom - mi.rcWork.Top) : Math.Max(480, hostRect.Bottom - hostRect.Top);
         int workTop = hasMonitor ? mi.rcWork.Top : hostRect.Top;
-        int workOffX = hasMonitor ? (mi.rcWork.Left - mi.rcMonitor.Left) : 0;
-        int workOffY = hasMonitor ? (mi.rcWork.Top - mi.rcMonitor.Top) : 0;
 
+        // Per MSDN, WINDOWPLACEMENT.rcNormalPosition is always in workspace coordinates
+        // offset by the PRIMARY monitor's work-area origin.
+        int primaryWorkOffX = 0;
+        int primaryWorkOffY = 0;
+        var primaryMi = new MonitorInfo();
+        primaryMi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
+        IntPtr hPrimary = MonitorFromPoint(new PointStruct { X = 0, Y = 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if (hPrimary != IntPtr.Zero && GetMonitorInfo(hPrimary, ref primaryMi))
+        {
+            primaryWorkOffX = primaryMi.rcWork.Left - primaryMi.rcMonitor.Left;
+            primaryWorkOffY = primaryMi.rcWork.Top - primaryMi.rcMonitor.Top;
+        }
+
+        int targetW = Math.Max(640, (int)Math.Round(workW * 0.82));
+        int targetH = Math.Max(480, (int)Math.Round(workH * 0.84));
         var wp = new WindowPlacement();
         wp.length = Marshal.SizeOf(typeof(WindowPlacement));
         if (GetWindowPlacement(parent, ref wp))
         {
             int rw = wp.rcNormalPosition.Right - wp.rcNormalPosition.Left;
             int rh = wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top;
-            if (rw < 480 || rh < 360 || (rw >= workW && rh >= workH))
+            if (rw >= 480 && rh >= 360 && !(rw >= workW && rh >= workH))
             {
-                rw = Math.Max(640, (int)Math.Round(workW * 0.82));
-                rh = Math.Max(480, (int)Math.Round(workH * 0.84));
+                targetW = rw;
+                targetH = rh;
             }
 
-            int targetLeft = pt.X - (int)Math.Round(rw * ratioX);
+            int targetLeft = pt.X - (int)Math.Round(targetW * ratioX);
             int targetTop = Math.Max(workTop, pt.Y - offsetY);
             wp.flags = 0;
-            wp.rcNormalPosition.Left = targetLeft - workOffX;
-            wp.rcNormalPosition.Top = targetTop - workOffY;
-            wp.rcNormalPosition.Right = wp.rcNormalPosition.Left + rw;
-            wp.rcNormalPosition.Bottom = wp.rcNormalPosition.Top + rh;
+            wp.rcNormalPosition.Left = targetLeft - primaryWorkOffX;
+            wp.rcNormalPosition.Top = targetTop - primaryWorkOffY;
+            wp.rcNormalPosition.Right = wp.rcNormalPosition.Left + targetW;
+            wp.rcNormalPosition.Bottom = wp.rcNormalPosition.Top + targetH;
             wp.showCmd = SW_SHOWNORMAL;
             SetWindowPlacement(parent, ref wp);
         }
         else
         {
-            ShowWindow(parent, SW_SHOWNORMAL);
+            ShowWindow(parent, SW_RESTORE);
         }
 
-        // Fine-tune exact screen coordinates in case DWM frame/mixed-DPI adjusted the restored rect.
+        FlushParentMessageQueue(80);
+        if (IsZoomed(parent))
+        {
+            ShowWindow(parent, SW_RESTORE);
+            FlushParentMessageQueue(80);
+        }
+
+        // Re-read current cursor so the restored window lands directly under the live pointer.
+        PointStruct livePt;
+        if (GetCursorPos(out livePt)) pt = livePt;
+
         Rect afterRect;
         if (GetWindowRect(parent, out afterRect))
         {
@@ -734,6 +823,7 @@ internal sealed class SpotifyHost : Form
             if (Math.Abs(afterRect.Left - exactLeft) > 2 || Math.Abs(afterRect.Top - exactTop) > 2)
             {
                 SetWindowPos(parent, IntPtr.Zero, exactLeft, exactTop, actualW, actualH, SWP_NOZORDER | SWP_NOACTIVATE);
+                FlushParentMessageQueue(40);
             }
         }
 
@@ -741,20 +831,138 @@ internal sealed class SpotifyHost : Form
         FitParent(raise: true);
     }
 
+    private void StartManualParentDrag()
+    {
+        if (closingHost || IsDisposed || parent == IntPtr.Zero || !IsWindow(parent)) return;
+        if (!IsPrimaryMouseButtonDown()) return;
+
+        PointStruct pt;
+        Rect winRect;
+        if (!GetCursorPos(out pt) || !GetWindowRect(parent, out winRect)) return;
+
+        int w = Math.Max(325, winRect.Right - winRect.Left);
+        double scale = Math.Max(1.0, CurrentDpi() / 96.0);
+        int capH = (int)Math.Ceiling(64.0 * scale);
+        int marginX = Math.Min(32, w / 4);
+        manualDragOffsetX = Math.Max(marginX, Math.Min(w - marginX, pt.X - winRect.Left));
+        manualDragOffsetY = Math.Max(8, Math.Min(Math.Max(16, capH), pt.Y - winRect.Top));
+        manualDragStartPt = pt;
+        manualDragLastPt = pt;
+
+        var mi = new MonitorInfo();
+        mi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
+        IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        int monTop = (hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi)) ? mi.rcWork.Top : 0;
+        manualDragLeftTopZone = pt.Y > monTop + 14;
+
+        manualDragActive = true;
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 600;
+        manualDragTimer.Start();
+    }
+
+    private void StopManualParentDrag(bool snapIfAtTop)
+    {
+        dragVerifyTimer.Stop();
+        manualDragTimer.Stop();
+        if (!manualDragActive) return;
+        manualDragActive = false;
+
+        if (snapIfAtTop && !closingHost && !IsDisposed && parent != IntPtr.Zero && IsWindow(parent))
+        {
+            PointStruct pt;
+            if (GetCursorPos(out pt))
+            {
+                var mi = new MonitorInfo();
+                mi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
+                IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi))
+                {
+                    bool movedEnough =
+                        manualDragLeftTopZone ||
+                        Math.Abs(pt.X - manualDragStartPt.X) >= 40 ||
+                        Math.Abs(pt.Y - manualDragStartPt.Y) >= 24;
+                    if (movedEnough && pt.Y <= mi.rcWork.Top + 3)
+                    {
+                        ShowWindow(parent, SW_SHOWMAXIMIZED);
+                        FlushParentMessageQueue(60);
+                    }
+                }
+            }
+            FitParent(raise: true);
+        }
+    }
+
+    private void OnVerifyNativeDrag()
+    {
+        dragVerifyTimer.Stop();
+        if (closingHost || IsDisposed || manualDragActive) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return;
+        if (!IsPrimaryMouseButtonDown()) return;
+        if (IsParentInMoveSize()) return;
+
+        // Windows dropped cross-process WM_SYSCOMMAND(SC_MOVE) (common right after unmaximizing
+        // a frameless Electron window). Seamlessly take over at 120Hz so dragging never stalls.
+        if (IsZoomed(parent))
+        {
+            PointStruct pt;
+            if (GetCursorPos(out pt)) RestoreMaximizedParentUnderCursor(pt);
+            if (!IsPrimaryMouseButtonDown()) return;
+        }
+        StartManualParentDrag();
+    }
+
+    private void OnManualDragTick()
+    {
+        if (!manualDragActive || closingHost || IsDisposed || parent == IntPtr.Zero || !IsWindow(parent))
+        {
+            StopManualParentDrag(snapIfAtTop: false);
+            return;
+        }
+        if (!IsPrimaryMouseButtonDown())
+        {
+            StopManualParentDrag(snapIfAtTop: true);
+            return;
+        }
+
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 400;
+        PointStruct pt;
+        if (!GetCursorPos(out pt)) return;
+        if (pt.X == manualDragLastPt.X && pt.Y == manualDragLastPt.Y) return;
+
+        manualDragLastPt = pt;
+        var mi = new MonitorInfo();
+        mi.cbSize = Marshal.SizeOf(typeof(MonitorInfo));
+        IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if (hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi))
+        {
+            if (pt.Y > mi.rcWork.Top + 14) manualDragLeftTopZone = true;
+        }
+
+        int newX = pt.X - manualDragOffsetX;
+        int newY = pt.Y - manualDragOffsetY;
+        SetWindowPos(parent, IntPtr.Zero, newX, newY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     private void HandleCaptionDrag()
     {
         if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
-        if (parent == IntPtr.Zero || !IsWindow(parent) || GetForegroundWindow() != parent) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return;
         if (!IsPrimaryMouseButtonDown()) return;
 
-        // Allow generous vertical tolerance (180 dip) in case user yanked quickly downward from the 64px top bar.
+        // Allow generous vertical tolerance (320 dip) in case user yanked quickly downward from the 64px top bar.
         PointStruct pt;
-        if (!IsCursorInCaptionStrip(out pt, 180.0)) return;
+        if (!IsCursorInCaptionStrip(out pt, 320.0)) return;
+        if (!EnsureParentForegroundForCaptionAction(pt)) return;
 
+        StopManualParentDrag(snapIfAtTop: false);
         focusRetryTicks = 0;
-        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 500;
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 600;
 
-        if (IsZoomed(parent))
+        // Release Spotify's input capture BEFORE unmaximizing so CEF doesn't fight the size transition.
+        nativeController.CancelInputCapture();
+
+        bool wasZoomed = IsZoomed(parent);
+        if (wasZoomed)
         {
             RestoreMaximizedParentUnderCursor(pt);
             if (!IsPrimaryMouseButtonDown()) return;
@@ -762,17 +970,28 @@ internal sealed class SpotifyHost : Form
         }
 
         nativeController.ReleaseCaptureForParentDrag(parent);
+        if (wasZoomed)
+        {
+            FlushParentMessageQueue(40);
+            if (!IsPrimaryMouseButtonDown()) return;
+            GetCursorPos(out pt);
+        }
+
         PostMessage(parent, WM_SYSCOMMAND, new IntPtr(SC_MOVE | HTCAPTION), MakeLParam(pt.X, pt.Y));
+        dragVerifyTimer.Stop();
+        dragVerifyTimer.Start();
     }
 
     private void HandleCaptionDoubleClick()
     {
         if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
-        if (parent == IntPtr.Zero || !IsWindow(parent) || GetForegroundWindow() != parent) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent)) return;
 
         PointStruct pt;
         if (!IsCursorInCaptionStrip(out pt, 72.0)) return;
+        if (!EnsureParentForegroundForCaptionAction(pt)) return;
 
+        StopManualParentDrag(snapIfAtTop: false);
         focusRetryTicks = 0;
         suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 250;
         nativeController.CancelInputCapture();
@@ -823,6 +1042,8 @@ internal sealed class SpotifyHost : Form
         lastHiddenTrimMs = -1;
         if (follow.Interval != 50) follow.Interval = 50;
 
+        if (manualDragActive) return;
+
         // Keep SpotifyHost hidden behind Electron's HTML backdrop until native Spotify attaches.
         if (initialized)
         {
@@ -869,7 +1090,8 @@ internal sealed class SpotifyHost : Form
             wasMouseDown = mouseDownNow;
 
             // Never steal focus back to Spotify while user is dragging/resizing Tempo or holding down in top bar/cutout.
-            if (IsParentInMoveSize() ||
+            if (manualDragActive ||
+                IsParentInMoveSize() ||
                 focusClock.ElapsedMilliseconds < suppressFocusUntilMs ||
                 (mouseDownNow && cursorInTopOrEdge))
             {
