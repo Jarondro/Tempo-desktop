@@ -325,20 +325,46 @@ export function mountTempoSettings() {
     if (dialog.open) refresh();
   });
   let placeFrame: number | null = null;
+  let triggersObserver: MutationObserver | null = null;
+  let narrowedToGuides = false;
+
+  const syncTriggersObserver = () => {
+    if (!triggersObserver) return;
+    const guide = document.querySelector('ytmusic-guide-renderer');
+    const miniGuide = document.querySelector('ytmusic-mini-guide-renderer');
+    if (guide?.isConnected) {
+      if (!narrowedToGuides) {
+        triggersObserver.disconnect();
+        triggersObserver.observe(guide, { childList: true, subtree: true });
+        if (miniGuide?.isConnected) {
+          triggersObserver.observe(miniGuide, { childList: true, subtree: true });
+        }
+        narrowedToGuides = true;
+      }
+    } else if (narrowedToGuides) {
+      triggersObserver.disconnect();
+      triggersObserver.observe(document.body, { childList: true, subtree: true });
+      narrowedToGuides = false;
+    }
+  };
+
   const schedulePlaceTriggers = () => {
     if (placeFrame !== null || document.hidden) return;
     placeFrame = requestAnimationFrame(() => {
       placeFrame = null;
       placeTriggers();
+      syncTriggersObserver();
     });
   };
 
   loadVersion();
   placeTriggers();
-  new MutationObserver(schedulePlaceTriggers).observe(document.body, {
+  triggersObserver = new MutationObserver(schedulePlaceTriggers);
+  triggersObserver.observe(document.body, {
     childList: true,
     subtree: true,
   });
+  syncTriggersObserver();
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) schedulePlaceTriggers();
   });

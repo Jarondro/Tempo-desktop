@@ -662,15 +662,41 @@ function attachReorder(queue: QueueElement, list: HTMLElement) {
 export function mountTempoQueueReorder() {
   let attached: HTMLElement | null = null;
   let dispose = () => {};
+  let discoveryObserver: MutationObserver | null = null;
+
+  function ensureDiscoveryObserver() {
+    if (attached?.isConnected) {
+      discoveryObserver?.disconnect();
+      return;
+    }
+    if (!discoveryObserver) {
+      discoveryObserver = new MutationObserver(scheduleConnect);
+    }
+    const target =
+      document.querySelector('ytmusic-player-page') ?? document.body;
+    if (target) {
+      discoveryObserver.disconnect();
+      discoveryObserver.observe(target, { childList: true, subtree: true });
+    }
+  }
+
   function connect() {
-    if (attached?.isConnected) return;
+    if (attached?.isConnected) {
+      discoveryObserver?.disconnect();
+      return;
+    }
     const queue = document.querySelector<QueueElement>(queueSelector);
     const list =
       queue?.querySelector<HTMLElement>(':scope > #contents') ?? null;
     if (list === attached) return;
     dispose();
     attached = list;
-    if (queue && list) dispose = attachReorder(queue, list);
+    if (queue && list) {
+      dispose = attachReorder(queue, list);
+      discoveryObserver?.disconnect();
+    } else {
+      ensureDiscoveryObserver();
+    }
   }
   let connectFrame: number | null = null;
   const scheduleConnect = () => {
@@ -682,11 +708,11 @@ export function mountTempoQueueReorder() {
   };
 
   connect();
-  new MutationObserver(scheduleConnect).observe(document.body, {
-    childList: true,
-    subtree: true,
-  });
+  ensureDiscoveryObserver();
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleConnect();
+    if (!document.hidden) {
+      ensureDiscoveryObserver();
+      scheduleConnect();
+    }
   });
 }

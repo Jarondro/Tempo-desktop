@@ -1,6 +1,6 @@
 const ANIMATING_ATTR = 'data-tempo-player-animating';
-const OPEN_DURATION_MS = 530;
-const CLOSE_DURATION_MS = 370;
+const OPEN_DURATION_MS = 300;
+const CLOSE_DURATION_MS = 230;
 
 export function mountTempoPlayerTransition() {
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');

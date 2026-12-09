@@ -3,6 +3,31 @@
   window.__tempoNativeSpotifyUiInstalled = true;
 
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const scriptBootAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  // Pre-warm DNS/TLS/QUIC connections to Spotify's Pathfinder API and artwork CDNs
+  // so artist, album, playlist, and search pages load immediately without cold handshakes.
+  (function injectSpotifyPreconnectHints() {
+    try {
+      const head = document.head || document.documentElement;
+      if (!head || document.getElementById('tempo-sp-preconnect')) return;
+      const origins = [
+        'https://api-partner.spotify.com',
+        'https://i.scdn.co',
+        'https://image-cdn-ak.spotifycdn.com',
+        'https://image-cdn-fa.spotifycdn.com',
+        'https://spclient.wg.spotify.com',
+      ];
+      for (let i = 0; i < origins.length; i++) {
+        const link = document.createElement('link');
+        if (i === 0) link.id = 'tempo-sp-preconnect';
+        link.rel = 'preconnect';
+        link.href = origins[i];
+        link.crossOrigin = 'anonymous';
+        head.appendChild(link);
+      }
+    } catch {}
+  })();
 
   /* =========================================================================
      Persistent Local Preferences (Native Spotify Tempo Enhancements)
@@ -122,6 +147,7 @@
 
   const adBlockRuntime = {
     applyGen: 0,
+    accountAttrsPatched: false,
     productStatePatched: false,
     productStateSubWired: false,
     lastPsRetryAt: 0,
@@ -234,12 +260,20 @@
           return origFetch.apply(this, arguments);
         }
 
+        // Fast-path every non-accountAttributes Pathfinder query (artist, album, playlist,
+        // search, home) with zero Request cloning or wrapper promise allocation.
+        if (url.includes('operationName=') && !url.includes('accountAttributes')) {
+          return origFetch.apply(this, arguments);
+        }
+
         let isAccountAttrs =
           url.includes('accountAttributes') ||
           (init && typeof init.body === 'string' && init.body.includes('accountAttributes'));
         let reqBodyPromise = null;
         if (
           !isAccountAttrs &&
+          !adBlockRuntime.accountAttrsPatched &&
+          ((typeof performance !== 'undefined' ? performance.now() : Date.now()) - scriptBootAt) < 20000 &&
           typeof Request !== 'undefined' &&
           input instanceof Request &&
           input.method === 'POST'
@@ -262,6 +296,7 @@
               isAccountAttrs = reqText.includes('accountAttributes');
             }
             if (!isAccountAttrs) return response;
+            adBlockRuntime.accountAttrsPatched = true;
             const payload = await response.clone().json();
             const attrs = payload && payload.data && payload.data.me && payload.data.me.account && payload.data.me.account.attributes;
             if (attrs && typeof attrs === 'object' && attrs.ads === true) {
@@ -1131,7 +1166,6 @@
     }
   }
 
-  const scriptBootAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let observedNpvScrollEl = null;
   let observedNpvScrollPanel = null;
   let lastPanelKind = '';
@@ -1205,7 +1239,7 @@
         if (panel.dataset.tempoPanelEnter === phase) {
           delete panel.dataset.tempoPanelEnter;
         }
-      }, 250);
+      }, 180);
     }
 
     if (queueAmbientWrap.parentElement !== panel) {
@@ -3380,7 +3414,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 520ms var(--tempo-ease-out) 75ms;
+      transition: opacity 340ms var(--tempo-ease-out) 45ms;
       pointer-events: none;
     }
 
@@ -3685,7 +3719,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 520ms var(--tempo-ease-out) 45ms;
+      transition: opacity 340ms var(--tempo-ease-out) 25ms;
       pointer-events: none;
     }
 
@@ -3706,35 +3740,33 @@
 
     /* Smooth GPU-composited entrance when opening or switching right sidebar (Queue <-> NPV) */
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="a"] > div:not(.tempo-sp-queue-ambient) {
-      animation: tempo-sp-panel-in-a 250ms var(--tempo-ease-out) both;
-      will-change: transform, opacity;
+      animation: tempo-sp-panel-in-a 160ms var(--tempo-ease-out) both;
     }
     html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id[data-tempo-panel-enter="b"] > div:not(.tempo-sp-queue-ambient) {
-      animation: tempo-sp-panel-in-b 250ms var(--tempo-ease-out) both;
-      will-change: transform, opacity;
+      animation: tempo-sp-panel-in-b 160ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-panel-in-a {
-      0% { opacity: 0.28; transform: translate3d(14px, 0, 0); }
+      0% { opacity: 0.55; transform: translate3d(10px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     @keyframes tempo-sp-panel-in-b {
-      0% { opacity: 0.28; transform: translate3d(14px, 0, 0); }
+      0% { opacity: 0.55; transform: translate3d(10px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
     /* Directional tab-panel choreography inside Queue (Fronta <- / -> Nedávno přehrávané) */
     html:not([data-tempo-anim="off"]) #queue-panel {
-      animation: tempo-sp-tab-from-left 220ms var(--tempo-ease-out) both;
+      animation: tempo-sp-tab-from-left 150ms var(--tempo-ease-out) both;
     }
     html:not([data-tempo-anim="off"]) #history-panel {
-      animation: tempo-sp-tab-from-right 220ms var(--tempo-ease-out) both;
+      animation: tempo-sp-tab-from-right 150ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-tab-from-left {
-      0% { opacity: 0.38; transform: translate3d(-10px, 0, 0); }
+      0% { opacity: 0.5; transform: translate3d(-7px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     @keyframes tempo-sp-tab-from-right {
-      0% { opacity: 0.38; transform: translate3d(10px, 0, 0); }
+      0% { opacity: 0.5; transform: translate3d(7px, 0, 0); }
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
@@ -4220,7 +4252,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 520ms var(--tempo-ease-out) 110ms;
+      transition: opacity 340ms var(--tempo-ease-out) 65ms;
       pointer-events: none;
     }
 
@@ -4413,72 +4445,68 @@
     }
 
     /* Connected Main View Route Choreography, Tactile Cards, Tracklists & Menus
-       (Silky 260ms GPU-composited arrival + restrained physical micro-motion so
-       navigation, scrolling, cards, tracklists and popovers feel effortlessly fluid) */
+       (Fast 145ms arrival with zero giant-layer promotion or delayed hero fade so
+       artist, album, playlist and search pages paint crisply and feel immediate) */
     html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="a"] {
-      animation: tempo-sp-view-in-a 260ms var(--tempo-ease-out) both;
-      will-change: transform, opacity;
+      animation: tempo-sp-view-in-a 145ms var(--tempo-ease-out) both;
     }
     html:not([data-tempo-anim="off"]) main[data-tempo-view-enter="b"] {
-      animation: tempo-sp-view-in-b 260ms var(--tempo-ease-out) both;
-      will-change: transform, opacity;
+      animation: tempo-sp-view-in-b 145ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-view-in-a {
-      0% { opacity: 0.28; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 10px), 0) scale(0.994); }
-      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      0% { opacity: 0.68; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 5px), 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
     @keyframes tempo-sp-view-in-b {
-      0% { opacity: 0.28; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 10px), 0) scale(0.994); }
-      100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+      0% { opacity: 0.68; transform: translate3d(var(--tempo-view-dx, 0px), var(--tempo-view-dy, 5px), 0); }
+      100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
-    /* Subtle staggered hero/section settle during route transitions */
-    html:not([data-tempo-anim="off"]) main[data-tempo-view-enter] section:first-of-type {
-      animation: tempo-sp-section-settle 280ms var(--tempo-ease-out) 30ms both;
-    }
-    @keyframes tempo-sp-section-settle {
-      0% { opacity: 0.65; transform: translate3d(0, 6px, 0); }
-      100% { opacity: 1; transform: translate3d(0, 0, 0); }
+    /* Isolate layout & style recalcs inside artist sections, browse shelves, and shortcut tiles */
+    html:not([data-tempo-anim="off"]) main section[data-testid="component-shelf"],
+    html:not([data-tempo-anim="off"]) main [data-testid="artist-page"] section,
+    html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"] {
+      contain: layout style;
     }
 
     /* Home & Browse shelf cards: restrained lift, crisp cover zoom, fluid play FAB float-in */
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] {
       contain: layout style;
       transition:
-        background-color 170ms ease,
-        box-shadow 190ms ease,
-        transform 210ms var(--tempo-ease-out) !important;
+        background-color 120ms ease,
+        box-shadow 130ms ease,
+        transform 150ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover {
       transform: translate3d(0, -2px, 0);
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:active {
       transform: translate3d(0, 0, 0) scale(0.985);
-      transition-duration: 75ms !important;
+      transition-duration: 65ms !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] img[data-testid="card-image"] {
-      transition: transform 260ms var(--tempo-ease-out) !important;
+      transition: transform 180ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover img[data-testid="card-image"] {
-      transform: scale(1.035);
+      transform: scale(1.03);
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] [data-testid="play-button"] {
       transition:
-        transform 210ms var(--tempo-ease-out),
-        opacity 180ms ease,
-        background-color 150ms ease !important;
+        transform 150ms var(--tempo-ease-out),
+        opacity 130ms ease,
+        background-color 120ms ease !important;
     }
 
     /* Home quick-access shortcut tiles */
     html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"],
     html:not([data-tempo-anim="off"]) main [data-testid="shortcuts-section"] [role="button"] {
       transition:
-        background-color 160ms ease,
-        transform 180ms var(--tempo-ease-out) !important;
+        background-color 120ms ease,
+        transform 140ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"]:active {
       transform: scale(0.988);
-      transition-duration: 75ms !important;
+      transition-duration: 65ms !important;
     }
 
     /* Tracklist rows in Playlists, Albums, Search & Artist pages: zero-jank hover glide + tactile press */
@@ -4486,18 +4514,18 @@
       contain: layout style;
       border-radius: 8px;
       transition:
-        background-color 140ms ease,
-        transform 140ms var(--tempo-ease-out) !important;
+        background-color 110ms ease,
+        transform 115ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"]:active {
       transform: scale(0.996);
-      transition-duration: 70ms !important;
+      transition-duration: 60ms !important;
     }
     html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] img {
-      transition: transform 200ms var(--tempo-ease-out) !important;
+      transition: transform 150ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"]:hover img {
-      transform: scale(1.045);
+      transform: scale(1.04);
     }
 
     /* Smooth horizontal shelf carousels */
@@ -4510,21 +4538,21 @@
     html:not([data-tempo-anim="off"]) [data-tippy-root] > div,
     html:not([data-tempo-anim="off"]) [role="menu"]:not(#tempo-spotify-dialog *),
     html:not([data-tempo-anim="off"]) [role="listbox"]:not(#tempo-spotify-dialog *) {
-      animation: tempo-sp-popover-in 165ms var(--tempo-ease-out) both;
+      animation: tempo-sp-popover-in 110ms var(--tempo-ease-out) both;
       transform-origin: top center;
     }
     @keyframes tempo-sp-popover-in {
-      0% { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.975); }
+      0% { opacity: 0; transform: translate3d(0, 3px, 0) scale(0.98); }
       100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
     }
 
-    /* Whisper-quiet reveal for freshly decoded async cover art while scrolling */
+    /* Whisper-quiet pure-opacity reveal for freshly decoded async cover art (no per-image GPU transform layers) */
     html:not([data-tempo-anim="off"]) img[data-tempo-img-fade="1"] {
-      animation: tempo-sp-img-fade 220ms var(--tempo-ease-out) both;
+      animation: tempo-sp-img-fade 125ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-img-fade {
-      0% { opacity: 0.18; transform: scale(0.985); }
-      100% { opacity: 1; transform: scale(1); }
+      0% { opacity: 0.5; }
+      100% { opacity: 1; }
     }
 
     /* Tempo Settings Dialog (Dark Obsidian + Subtle Emerald Ambient) */
@@ -4547,7 +4575,7 @@
       overflow: auto;
     }
     #tempo-spotify-dialog[open] {
-      animation: tempo-sp-dialog-in 210ms var(--tempo-ease-out) both;
+      animation: tempo-sp-dialog-in 140ms var(--tempo-ease-out) both;
     }
     @keyframes tempo-sp-dialog-in {
       0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
@@ -4830,7 +4858,7 @@
       opacity: 0;
       transform: translateZ(0);
       will-change: opacity;
-      transition: opacity 520ms var(--tempo-ease-out);
+      transition: opacity 340ms var(--tempo-ease-out);
       pointer-events: none;
     }
 
@@ -5311,9 +5339,8 @@
       padding: 4px 9px;
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.12);
-      background: rgba(16, 16, 20, 0.94);
+      background: rgba(16, 16, 20, 0.96);
       box-shadow: 0 8px 22px rgba(0, 0, 0, 0.58);
-      backdrop-filter: blur(12px);
       color: #f4f4f6;
       font: 600 11px/1.2 "Segoe UI", system-ui, sans-serif;
       font-variant-numeric: tabular-nums;
@@ -5456,7 +5483,7 @@
         radial-gradient(ellipse 80% 42% at 18% 0%, rgba(var(--tempo-sp-ambient-1-rgb), 0.18) 0%, transparent 72%),
         rgba(14, 14, 18, 0.96);
       box-shadow: 0 20px 48px rgba(0, 0, 0, 0.68);
-      backdrop-filter: blur(12px) saturate(125%);
+      backdrop-filter: blur(8px) saturate(115%);
       color: #f5f5f7;
       font-family: "Segoe UI", system-ui, sans-serif;
       box-sizing: border-box;
@@ -5465,7 +5492,7 @@
     }
     .tempo-sp-quality-popover[hidden] { display: none !important; }
     .tempo-sp-quality-popover[data-open="true"] {
-      animation: tempo-sp-quality-pop 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      animation: tempo-sp-quality-pop 140ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     @keyframes tempo-sp-quality-pop {
       0% { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.95); }
@@ -6012,6 +6039,18 @@
   document.addEventListener(
     'pointermove',
     (event) => {
+      // Skip rAF + deep closest() walks whenever moving across the upper main viewport
+      // while not scrubbing and no bar tooltip is open.
+      if (
+        !activeScrubEl &&
+        !hoveredProgressBar &&
+        progressTip.dataset.visible !== 'true' &&
+        volumeTip.dataset.visible !== 'true' &&
+        typeof event.clientY === 'number' &&
+        event.clientY < window.innerHeight - 120
+      ) {
+        return;
+      }
       pendingHoverEvent = event;
       if (!hoverMoveFrame) {
         hoverMoveFrame = requestAnimationFrame(processHoverPointerMove);
@@ -6312,8 +6351,8 @@
       if (!mainEl) return;
       viewEnterPhase = viewEnterPhase === 'a' ? 'b' : 'a';
       const phase = viewEnterPhase;
-      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 14}px`);
-      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '10px' : '0px');
+      mainEl.style.setProperty('--tempo-view-dx', navDir === 0 ? '0px' : `${navDir * 10}px`);
+      mainEl.style.setProperty('--tempo-view-dy', navDir === 0 ? '5px' : '0px');
       mainEl.dataset.tempoViewEnter = phase;
       window.clearTimeout(viewEnterTimer);
       viewEnterTimer = window.setTimeout(() => {
@@ -6321,7 +6360,7 @@
         if (mainEl.dataset.tempoViewEnter === phase) {
           delete mainEl.dataset.tempoViewEnter;
         }
-      }, 290);
+      }, 165);
     });
   }
 
@@ -6437,7 +6476,7 @@
       : 0.016;
     smoothScroll.lastTime = now;
 
-    const alpha = 1 - Math.exp(-15.5 * dt);
+    const alpha = 1 - Math.exp(-22.0 * dt);
     smoothScroll.current += (smoothScroll.target - smoothScroll.current) * alpha;
 
     if (Math.abs(smoothScroll.target - smoothScroll.current) < 0.45) {
@@ -6537,7 +6576,7 @@
         if (img.dataset.tempoImgFade === '1') {
           delete img.dataset.tempoImgFade;
         }
-      }, 240);
+      }, 145);
     },
     true,
   );
@@ -6552,6 +6591,7 @@
   let observedBarEl = null;
   let observedNavEl = null;
   let observedRightSidebarEl = null;
+  let observedTopContainerEl = null;
   let hiddenGcTimer = 0;
 
   function trimSpotifyUiMemory() {
@@ -6616,7 +6656,12 @@
   }
 
   let hiddenAdDiscoveryQueued = false;
-  const observer = new MutationObserver(() => {
+  let pendingObsTree = false;
+  let pendingObsNav = false;
+  let pendingObsSidebar = false;
+  let pendingObsBarMeta = false;
+
+  const observer = new MutationObserver((mutations) => {
     if (document.hidden) {
       // Spotify launches hidden while Tempo embeds its window; never delay ad-engine
       // API discovery behind visibilitychange or background-throttled timers.
@@ -6637,15 +6682,63 @@
       }
       return;
     }
+
+    if (observerMode !== 'narrow' || !Array.isArray(mutations) || mutations.length === 0) {
+      pendingObsTree = true;
+      pendingObsNav = true;
+      pendingObsSidebar = true;
+      pendingObsBarMeta = true;
+    } else {
+      for (let i = 0; i < mutations.length; i++) {
+        const target = mutations[i] && mutations[i].target;
+        if (!(target instanceof Element)) continue;
+        if (
+          target === document.body ||
+          target.id === 'main' ||
+          (observedTopContainerEl && target === observedTopContainerEl)
+        ) {
+          pendingObsTree = true;
+        } else if (observedRightSidebarEl && observedRightSidebarEl.contains(target)) {
+          pendingObsSidebar = true;
+        } else if (observedNavEl && observedNavEl.contains(target)) {
+          pendingObsNav = true;
+        } else if (observedBarEl && observedBarEl.contains(target)) {
+          // Ignore 1Hz progress-bar / elapsed-time ticks inside now-playing-bar
+          if (
+            typeof target.closest === 'function' &&
+            target.closest('[data-testid="playback-progressbar"], [data-testid="playback-position"]')
+          ) {
+            continue;
+          }
+          pendingObsBarMeta = true;
+        } else {
+          pendingObsTree = true;
+        }
+      }
+    }
+
+    if (!pendingObsTree && !pendingObsNav && !pendingObsSidebar && !pendingObsBarMeta) {
+      return;
+    }
+
     if (observerCheckFrame) return;
     observerCheckFrame = requestAnimationFrame(() => {
       observerCheckFrame = 0;
+      const dirtyTree = pendingObsTree;
+      const dirtyNav = pendingObsNav;
+      const dirtySidebar = pendingObsSidebar;
+      const dirtyBarMeta = pendingObsBarMeta;
+      pendingObsTree = false;
+      pendingObsNav = false;
+      pendingObsSidebar = false;
+      pendingObsBarMeta = false;
+
       if (
         observerMode === 'narrow' &&
         ((observedBarEl && !observedBarEl.isConnected) ||
           (observedNavEl && !observedNavEl.isConnected) ||
           (observedRightSidebarEl && !observedRightSidebarEl.isConnected) ||
-          (!observedRightSidebarEl && findRightSidebarHost()))
+          (dirtyTree && !observedRightSidebarEl && findRightSidebarHost()))
       ) {
         updateObserverTargets(null);
         scheduleDomSync();
@@ -6655,7 +6748,7 @@
         observedBarEl && observedBarEl.isConnected
           ? observedBarEl
           : document.querySelector('[data-testid="now-playing-bar"]');
-      const home = document.querySelector('[data-testid="home-button"]');
+      const home = dirtyNav || dirtyTree ? document.querySelector('[data-testid="home-button"]') : null;
       const needsCoreAdApis =
         apiDiscoveryAttempts < 40 &&
         (!state.esperantoTransport || !state.productStateApi || !state.adManagers);
@@ -6671,11 +6764,13 @@
         return;
       }
       if (prefs.animEnabled) {
-        if (!navAmbientWrap.isConnected) ensureNavAmbientMounted();
-        if (!libraryAmbientWrap.isConnected) ensureLibraryAmbientMounted();
-        ensureQueueAmbientMounted();
+        if ((dirtyNav || dirtyTree) && !navAmbientWrap.isConnected) ensureNavAmbientMounted();
+        if (dirtyTree && !libraryAmbientWrap.isConnected) ensureLibraryAmbientMounted();
+        if (dirtySidebar || dirtyTree || dirtyBarMeta) ensureQueueAmbientMounted();
       }
-      checkTrackTransition(bar);
+      if (dirtyBarMeta || dirtyTree) {
+        checkTrackTransition(bar);
+      }
     });
   });
 
@@ -6729,6 +6824,7 @@
       observedBarEl = bar;
       observedNavEl = navRoot;
       observedRightSidebarEl = rightSidebar;
+      observedTopContainerEl = topContainer || null;
       observerMode = 'narrow';
       return;
     }
@@ -6739,6 +6835,7 @@
       observedBarEl = null;
       observedNavEl = null;
       observedRightSidebarEl = null;
+      observedTopContainerEl = null;
       observerMode = 'wide';
     }
   }

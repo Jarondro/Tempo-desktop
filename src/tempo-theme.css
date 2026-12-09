@@ -643,7 +643,7 @@ ytmusic-player-page #side-panel {
       color-mix(in srgb, var(--tempo-accent) 18%, rgba(30, 30, 34, 0.96)) 0%,
       rgba(26, 26, 30, 0.96) 62%
     ) !important;
-    backdrop-filter: blur(14px);
+    backdrop-filter: blur(8px);
     box-shadow:
       0 18px 38px rgba(0, 0, 0, 0.65),
       0 0 24px color-mix(in srgb, var(--tempo-accent) 18%, transparent),
@@ -662,7 +662,7 @@ ytmusic-player-page #side-panel {
   /* Brief tactile landing pulse after MOVE_ITEM commits */
   [data-tempo-queue-landed]:is(ytmusic-player-queue-item),
   [data-tempo-queue-landed] ytmusic-player-queue-item {
-    animation: tempo-queue-land 460ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: tempo-queue-land 300ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* Flat, modern borderless filter chips (Vše, Oblíbené, Novinky, ...) */
@@ -2885,7 +2885,7 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
     padding-inline: 4px 8px;
     border: 1px solid color-mix(in srgb, color-mix(in srgb, var(--tempo-accent) 45%, #ffffff) 13%, transparent) !important;
     border-radius: 9999px !important;
-    background-color: rgba(14, 14, 17, 0.56) !important;
+    background-color: rgba(14, 14, 18, 0.84) !important;
     background-image:
       radial-gradient(
         ellipse 62% 150% at 8% 50%,
@@ -2893,13 +2893,12 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
         transparent 74%
       ),
       linear-gradient(90deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.04)) !important;
-    backdrop-filter: blur(18px) saturate(135%);
     box-shadow: none !important;
   }
 
   &:not([opened]) .search-box.ytmusic-search-box:hover {
     border-color: color-mix(in srgb, color-mix(in srgb, var(--tempo-accent) 55%, #ffffff) 22%, transparent) !important;
-    background-color: rgba(16, 16, 20, 0.68) !important;
+    background-color: rgba(17, 17, 22, 0.90) !important;
     background-image:
       radial-gradient(
         ellipse 68% 150% at 10% 50%,
@@ -2971,7 +2970,7 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
         transparent 74%
       ),
       rgba(13, 13, 16, 0.96) !important;
-    backdrop-filter: blur(24px) saturate(140%);
+    backdrop-filter: blur(10px) saturate(120%);
     box-shadow:
       0 20px 52px rgba(0, 0, 0, 0.68),
       0 0 30px color-mix(in srgb, var(--tempo-accent) 10%, transparent) !important;
@@ -3073,10 +3072,10 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
     &[player-page-open] > [slot='player-page'] {
       opacity: 1;
       transition:
-        transform 460ms cubic-bezier(0.16, 1, 0.3, 1),
-        opacity 220ms ease-out,
-        border-radius 380ms cubic-bezier(0.16, 1, 0.3, 1),
-        box-shadow 420ms ease !important;
+        transform 280ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 150ms ease-out,
+        border-radius 240ms cubic-bezier(0.16, 1, 0.3, 1),
+        box-shadow 240ms ease !important;
     }
 
     /* Elevated sheet edge & soft shadow only while sliding, flattening cleanly at rest. */
@@ -3099,8 +3098,8 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
 
     /* Subtle depth push-back on the browse/home page behind the rising player sheet. */
     &[player-page-open] > #content {
-      transform: scale(0.968) translate3d(0, 14px, 0);
-      opacity: 0.38;
+      transform: scale(0.976) translate3d(0, 10px, 0);
+      opacity: 0.42;
       transform-origin: center 35vh;
     }
 
@@ -3108,46 +3107,46 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
       visibility: visible !important;
       will-change: transform, opacity;
       transition:
-        transform 460ms cubic-bezier(0.16, 1, 0.3, 1),
-        opacity 340ms ease-out;
+        transform 280ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 200ms ease-out;
     }
 
     &[data-tempo-player-animating='closing'] > #content {
       will-change: transform, opacity;
       transform-origin: center 35vh;
       transition:
-        transform 400ms cubic-bezier(0.16, 1, 0.3, 1),
-        opacity 320ms ease-out;
+        transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 180ms ease-out;
     }
 
     /* Choreographed entrance of artwork/video, song/video pill, and queue/lyrics panel.
        Override YTM's built-in expand/shrink keyframes permanently per ui-state so removing
        data-tempo-player-animating never re-triggers YTM's default animation from opacity 0. */
     ytmusic-player#player[player-ui-state='PLAYER_PAGE_OPEN']:not([player-fullscreened]) {
-      animation: tempo-player-media-in 480ms cubic-bezier(0.16, 1, 0.3, 1) 25ms both !important;
+      animation: tempo-player-media-in 260ms cubic-bezier(0.16, 1, 0.3, 1) 15ms both !important;
     }
 
     &[data-tempo-player-animating='opening'] ytmusic-player-page .av {
-      animation: tempo-player-av-in 420ms cubic-bezier(0.16, 1, 0.3, 1) 50ms both;
+      animation: tempo-player-av-in 220ms cubic-bezier(0.16, 1, 0.3, 1) 25ms both;
     }
 
     &[data-tempo-player-animating='opening'] ytmusic-player-page #side-panel {
-      animation: tempo-player-side-in 460ms cubic-bezier(0.16, 1, 0.3, 1) 65ms both;
+      animation: tempo-player-side-in 250ms cubic-bezier(0.16, 1, 0.3, 1) 30ms both;
     }
 
     /* Smooth exit of inner panels while closing. */
     &[data-tempo-player-animating='closing'] ytmusic-player-page .av {
-      animation: tempo-player-av-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
+      animation: tempo-player-av-out 130ms cubic-bezier(0.4, 0, 1, 1) both;
     }
 
     &[data-tempo-player-animating='closing'] ytmusic-player-page #side-panel {
-      animation: tempo-player-side-out 240ms cubic-bezier(0.4, 0, 1, 1) both;
+      animation: tempo-player-side-out 160ms cubic-bezier(0.4, 0, 1, 1) both;
     }
 
     /* Hide the corner miniplayer during the close slide so it never drops across the screen,
        then bloom it smoothly in place right after the player sheet lands (single animation, no replay). */
     ytmusic-player#player[player-ui-state='MINIPLAYER'] {
-      animation: tempo-miniplayer-in 580ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+      animation: tempo-miniplayer-in 310ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
     }
 
     &[data-tempo-player-animating='closing']
@@ -3158,20 +3157,20 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
     /* Once close finishes and sheet is off-screen, snap sheet opacity back immediately without fading the miniplayer. */
     &:not([player-page-open], [data-tempo-player-animating='closing']) > [slot='player-page'] {
       opacity: 1;
-      transition: transform 350ms cubic-bezier(0.32, 0, 0.2, 1) !important;
+      transition: transform 210ms cubic-bezier(0.32, 0, 0.2, 1) !important;
     }
 
     /* Snappier, spring-eased toggle chevron rotation on the bottom player bar. */
     .toggle-player-page-button.ytmusic-player-bar {
-      transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1) !important;
     }
   }
 }
 
 @keyframes tempo-player-media-in {
   from {
-    opacity: 0.35;
-    transform: translate3d(0, 26px, 0) scale(0.935);
+    opacity: 0.48;
+    transform: translate3d(0, 16px, 0) scale(0.96);
   }
   to {
     opacity: 1;
@@ -3182,7 +3181,7 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
 @keyframes tempo-player-av-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0);
+    transform: translate3d(0, 10px, 0);
   }
   to {
     opacity: 1;
@@ -3197,14 +3196,14 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
   }
   to {
     opacity: 0;
-    transform: translate3d(0, 10px, 0);
+    transform: translate3d(0, 8px, 0);
   }
 }
 
 @keyframes tempo-player-side-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 32px, 0) scale(0.985);
+    transform: translate3d(0, 20px, 0) scale(0.99);
   }
   to {
     opacity: 1;
@@ -3238,6 +3237,14 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
 /* =========================================================================
    Unified Tempo Polish: Home/Browse Chips, Context Menus, Shelf Buttons, Cards
    ========================================================================= */
+
+/* Isolate layout & style invalidations inside dense artist/album/playlist lists */
+ytmusic-browse-response ytmusic-responsive-list-item-renderer,
+ytmusic-browse-response ytmusic-two-row-item-renderer,
+#search-page ytmusic-responsive-list-item-renderer,
+#search-page ytmusic-two-row-item-renderer {
+  contain: layout style;
+}
 
 /* Browse / Home mood & category chips (Podcasty, Relax, Cvičení, Párty, ...) */
 ytmusic-browse-response ytmusic-chip-cloud-renderer #chips {
@@ -4198,7 +4205,7 @@ html[data-tempo-playing='true']:not([data-tempo-hidden]) .tempo-queue-eq > i:nth
   box-shadow:
     0 20px 48px rgba(0, 0, 0, 0.68),
     0 0 28px color-mix(in srgb, var(--tempo-accent) 10%, transparent);
-  backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(8px) saturate(115%);
   color: #f5f5f7;
   font-family: var(--ytmusic-title-font-family, Roboto, 'Segoe UI', Arial, sans-serif);
   box-sizing: border-box;
@@ -4212,7 +4219,7 @@ html[data-tempo-mini-mode='true'] .tempo-quality-popover {
 }
 
 .tempo-quality-popover[data-open='true'] {
-  animation: tempo-quality-pop 210ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: tempo-quality-pop 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes tempo-quality-pop {

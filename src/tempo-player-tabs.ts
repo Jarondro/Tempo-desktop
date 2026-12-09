@@ -112,13 +112,39 @@ export function mountTempoPlayerTabs() {
     };
   }
 
+  let discoveryObserver: MutationObserver | null = null;
+
+  function ensureDiscoveryObserver() {
+    if (attached?.isConnected) {
+      discoveryObserver?.disconnect();
+      return;
+    }
+    if (!discoveryObserver) {
+      discoveryObserver = new MutationObserver(scheduleConnect);
+    }
+    const target =
+      document.querySelector('ytmusic-player-page') ?? document.body;
+    if (target) {
+      discoveryObserver.disconnect();
+      discoveryObserver.observe(target, { childList: true, subtree: true });
+    }
+  }
+
   function connect() {
-    if (attached?.isConnected) return;
+    if (attached?.isConnected) {
+      discoveryObserver?.disconnect();
+      return;
+    }
     const tabs = document.querySelector<HTMLElement>(selector);
     if (tabs === attached) return;
     dispose();
     attached = tabs;
-    if (tabs) dispose = attach(tabs);
+    if (tabs) {
+      dispose = attach(tabs);
+      discoveryObserver?.disconnect();
+    } else {
+      ensureDiscoveryObserver();
+    }
   }
 
   let connectFrame: number | null = null;
@@ -131,11 +157,11 @@ export function mountTempoPlayerTabs() {
   };
 
   connect();
-  new MutationObserver(scheduleConnect).observe(document.body, {
-    childList: true,
-    subtree: true,
-  });
+  ensureDiscoveryObserver();
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleConnect();
+    if (!document.hidden) {
+      ensureDiscoveryObserver();
+      scheduleConnect();
+    }
   });
 }

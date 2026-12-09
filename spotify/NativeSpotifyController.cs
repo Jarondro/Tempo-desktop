@@ -92,9 +92,8 @@ internal sealed class NativeSpotifyController : IDisposable
     private const string SpotifyMemoryArgs =
         "--disable-webgl --disable-webgl2 " +
         "--enable-smooth-scrolling " +
-        "--renderer-process-limit=2 " +
-        "--disk-cache-size=134217728 --media-cache-size=33554432 " +
-        "--disable-background-networking --no-pings " +
+        "--disk-cache-size=201326592 --media-cache-size=67108864 " +
+        "--no-pings " +
         "--js-flags=\"--max-old-space-size=512 --expose-gc\"";
 
     private const int GWL_STYLE = -16;

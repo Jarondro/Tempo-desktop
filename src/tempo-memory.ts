@@ -17,39 +17,42 @@ let workingSetTrimInFlight = false;
  * compact without starving the compositor tile budget or breaking GPU rendering.
  */
 export function applyMemorySwitches(disabledFeatures: string[]) {
-  // Music players do not need WebGL/3D pipelines; keep standard GPU rasterization
-  // and Chromium's default GPU tile memory policy so scrolling and artwork never glitch.
+  // Music players do not need WebGL pipelines; keep standard GPU rasterization,
+  // compositor acceleration, smooth scrolling, and Chromium's default GPU tile
+  // memory policy so scrolling and artwork never glitch.
   // IMPORTANT: Do NOT set process-per-site or renderer-process-limit in Electron —
   // forcing BrowserWindow to share a process with music.youtube.com's Service Worker
   // breaks Electron's preload binding.startupData initialization.
   app.commandLine.appendSwitch('disable-webgl');
   app.commandLine.appendSwitch('disable-webgl2');
-  app.commandLine.appendSwitch('disable-3d-apis');
+  app.commandLine.appendSwitch('enable-smooth-scrolling');
 
-  // Bound memory-mapped HTTP & media stream cache growth during long sessions
-  // while keeping generous room for album thumbnails and V8 disk code caches.
-  app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
-  app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
+  // Keep generous HTTP & media cache headroom so artist headers, album artwork,
+  // and V8 bytecode stay warm on disk across navigation.
+  app.commandLine.appendSwitch('disk-cache-size', String(160 * 1024 * 1024));
+  app.commandLine.appendSwitch('media-cache-size', String(64 * 1024 * 1024));
 
-  // Keep V8 old-space compact (still >6x YouTube Music's active JS heap) while
-  // exposing explicit GC for post-startup and hidden/minimized reclamation.
+  // Give V8 enough old-space headroom to avoid stop-the-world major GC pauses
+  // during rich YouTube Music artist/playlist browsing while still exposing GC
+  // for hidden/minimized memory reclamation.
   app.commandLine.appendSwitch(
     'js-flags',
-    '--max-old-space-size=256 --expose-gc',
+    '--max-old-space-size=512 --expose-gc',
   );
 
-  // Disable unused Chrome background services and telemetry overhead.
-  app.commandLine.appendSwitch('disable-background-networking');
+  // Keep Chromium's DNS prefetch & speculative HTTP/2+3 preconnect enabled
+  // (do NOT pass disable-background-networking) while disabling unused Chrome
+  // telemetry/update services.
   app.commandLine.appendSwitch('disable-component-update');
   app.commandLine.appendSwitch('disable-default-apps');
   app.commandLine.appendSwitch('disable-sync');
   app.commandLine.appendSwitch('disable-translate');
   app.commandLine.appendSwitch('no-pings');
 
-  // Disable BackForwardCache (holds full old pages in RAM), SkiaGraphite (heavy
-  // D3D12/Dawn GPU heap on Windows), WebGPU, and unused Chrome features.
+  // Keep BackForwardCache enabled for instant Back/Forward navigation on artist
+  // and album pages; disable only SkiaGraphite (heavy D3D12/Dawn GPU heap on
+  // Windows), WebGPU, and unused Chrome features.
   disabledFeatures.push(
-    'BackForwardCache',
     'Prerender2',
     'SpeculativeServiceWorkerWarmUp',
     'BrowsingTopics',
@@ -165,7 +168,11 @@ export function reclaimAppMemory(
     // Ignore transient teardown races.
   }
 
-  session.defaultSession.clearHostResolverCache().catch(() => {});
+  // Never wipe the DNS host-resolver cache while the user is actively viewing
+  // YouTube Music — keeping DNS warm speeds up artist, album, and image loads.
+  if (windowHidden || onBackdrop) {
+    session.defaultSession.clearHostResolverCache().catch(() => {});
+  }
   triggerGlobalGc();
 
   if (shouldTrimWorkingSet) {
@@ -215,8 +222,28 @@ export function setupMemoryManagement(win: BrowserWindow) {
   win.on('restore', onShowOrRestore);
   win.on('show', onShowOrRestore);
 
-  // Once the initial YouTube Music load finishes and cold startup allocations settle,
-  // run a single V8 GC + cold working-set trim WITHOUT purging Blink's decoded image cache.
+  // Pre-warm TLS/QUIC sockets to YouTube Music & artwork CDNs so the first
+  // artist/album page navigation doesn't wait on cold handshakes.
+  try {
+    session.defaultSession.preconnect({
+      url: 'https://music.youtube.com',
+      numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://lh3.googleusercontent.com',
+      numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://i.ytimg.com',
+      numSockets: 2,
+    });
+  } catch {
+    // Ignore if session preconnect is unavailable.
+  }
+
+  // Only reclaim memory after startup if the window is already hidden/minimized;
+  // never evict active GPU/Renderer working-set pages or force a full V8 GC while
+  // the user is actively browsing.
   win.webContents.on('did-finish-load', () => {
     if (initialSettleDone || win.isDestroyed()) return;
     if (isSpotifyBackdropUrl(win.webContents.getURL())) return;
@@ -224,10 +251,9 @@ export function setupMemoryManagement(win: BrowserWindow) {
     clearSettleTimer();
     settleTimer = setTimeout(() => {
       settleTimer = null;
-      if (!win.isDestroyed()) {
-        const isHidden = win.isMinimized() || !win.isVisible();
+      if (!win.isDestroyed() && (win.isMinimized() || !win.isVisible())) {
         reclaimAppMemory(win, {
-          clearBlinkCache: isHidden,
+          clearBlinkCache: true,
           trimWorkingSet: true,
         });
       }

@@ -517,6 +517,9 @@ export function initTempoSidebarSlider(): void {
   }
 
   function scanAndSyncAll() {
+    if (!narrowed || !observedGuide?.isConnected) {
+      syncObserverScope();
+    }
     const sections = document.querySelectorAll<HTMLElement>(
       'ytmusic-guide-section-renderer[is-primary]',
     );
@@ -574,21 +577,71 @@ export function initTempoSidebarSlider(): void {
     }
   });
 
+  let narrowed = false;
+  let observedApp: Element | null = null;
+  let observedGuide: Element | null = null;
+  let observedMiniGuide: Element | null = null;
+
+  const syncObserverScope = () => {
+    const appEl = document.querySelector('ytmusic-app');
+    const guideEl = document.querySelector('ytmusic-guide-renderer');
+    const miniGuideEl = document.querySelector('ytmusic-mini-guide-renderer');
+    if (appEl?.isConnected && guideEl?.isConnected) {
+      if (
+        narrowed &&
+        observedApp === appEl &&
+        observedGuide === guideEl &&
+        observedMiniGuide === miniGuideEl
+      ) {
+        return;
+      }
+      observer.disconnect();
+      observer.observe(appEl, {
+        attributes: true,
+        attributeFilter: ['guide-collapsed', 'is-collapsed'],
+      });
+      const guideOpts: MutationObserverInit = {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['active', 'aria-current', 'aria-expanded', 'opened'],
+      };
+      observer.observe(guideEl, guideOpts);
+      if (miniGuideEl?.isConnected) {
+        observer.observe(miniGuideEl, guideOpts);
+      }
+      observedApp = appEl;
+      observedGuide = guideEl;
+      observedMiniGuide = miniGuideEl;
+      narrowed = true;
+      return;
+    }
+
+    if (narrowed || !observedApp) {
+      observer.disconnect();
+      observer.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: [
+          'active',
+          'aria-current',
+          'aria-expanded',
+          'is-collapsed',
+          'guide-collapsed',
+          'opened',
+        ],
+      });
+      observedApp = document.documentElement;
+      observedGuide = null;
+      observedMiniGuide = null;
+      narrowed = false;
+    }
+  };
+
   const startObserving = () => {
     scanAndSyncAll();
-    observer.observe(document.documentElement, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: [
-        'active',
-        'aria-current',
-        'aria-expanded',
-        'is-collapsed',
-        'guide-collapsed',
-        'opened',
-      ],
-    });
+    syncObserverScope();
   };
 
   if (document.readyState === 'loading') {
@@ -603,6 +656,9 @@ export function initTempoSidebarSlider(): void {
     scheduleScanAndSyncAll();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleScanAndSyncAll();
+    if (!document.hidden) {
+      syncObserverScope();
+      scheduleScanAndSyncAll();
+    }
   });
 }

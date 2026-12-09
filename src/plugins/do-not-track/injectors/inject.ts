@@ -29,41 +29,8 @@ let injected = false;
 
 export const isInjected = (): boolean => injected;
 
-export const inject = (contextBridge: ContextBridge): void => {
+export const inject = (_contextBridge?: ContextBridge): void => {
   injected = true;
-
-  const pruner = (o: unknown): unknown => {
-    if (!o || typeof o !== 'object' || Object.isFrozen(o)) {
-      return o;
-    }
-
-    const obj = o as PrunableResponse;
-    delete obj.playerAds;
-    delete obj.adPlacements;
-    delete obj.adSlots;
-    if (
-      obj.playerResponse &&
-      typeof obj.playerResponse === 'object' &&
-      !Object.isFrozen(obj.playerResponse)
-    ) {
-      delete obj.playerResponse.playerAds;
-      delete obj.playerResponse.adPlacements;
-      delete obj.playerResponse.adSlots;
-    }
-    if (
-      obj.ytInitialPlayerResponse &&
-      typeof obj.ytInitialPlayerResponse === 'object' &&
-      !Object.isFrozen(obj.ytInitialPlayerResponse)
-    ) {
-      delete obj.ytInitialPlayerResponse.playerAds;
-      delete obj.ytInitialPlayerResponse.adPlacements;
-      delete obj.ytInitialPlayerResponse.adSlots;
-    }
-
-    return obj;
-  };
-
-  contextBridge.exposeInMainWorld('_pruner', pruner);
 };
 
 function installInMainWorld() {
@@ -72,13 +39,48 @@ function installInMainWorld() {
   if (win.__tempoAdblockInstalled) return;
   win.__tempoAdblockInstalled = true;
 
-  const _prunerFn = win._pruner;
-  win._pruner = undefined;
-  if (typeof _prunerFn !== 'function') return;
-  const pruner = _prunerFn;
-
+  // Run ad-field pruning directly in-place inside the page's main world.
+  // Exposing a pruner across Electron's contextBridge forces two synchronous
+  // structured-clone copies of every multi-megabyte JSON.parse / response.json
+  // payload on artist, album, and browse pages.
   function prune<T>(value: T): T {
-    return (win.__tempoAdblockActive ? pruner(value) : value) as T;
+    if (
+      !win.__tempoAdblockActive ||
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value)
+    ) {
+      return value;
+    }
+
+    const obj = value as PrunableResponse;
+    if (
+      'playerAds' in obj ||
+      'adPlacements' in obj ||
+      'adSlots' in obj
+    ) {
+      if (!Object.isFrozen(obj)) {
+        delete obj.playerAds;
+        delete obj.adPlacements;
+        delete obj.adSlots;
+      }
+    }
+
+    const pr = obj.playerResponse;
+    if (pr && typeof pr === 'object' && !Object.isFrozen(pr)) {
+      if ('playerAds' in pr) delete pr.playerAds;
+      if ('adPlacements' in pr) delete pr.adPlacements;
+      if ('adSlots' in pr) delete pr.adSlots;
+    }
+
+    const initPr = obj.ytInitialPlayerResponse;
+    if (initPr && typeof initPr === 'object' && !Object.isFrozen(initPr)) {
+      if ('playerAds' in initPr) delete initPr.playerAds;
+      if ('adPlacements' in initPr) delete initPr.adPlacements;
+      if ('adSlots' in initPr) delete initPr.adSlots;
+    }
+
+    return value;
   }
 
   JSON.parse = new Proxy(JSON.parse, {
