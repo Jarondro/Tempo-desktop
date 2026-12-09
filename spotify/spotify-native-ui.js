@@ -2,6 +2,34 @@
   if (window.__tempoNativeSpotifyUiInstalled) return;
   window.__tempoNativeSpotifyUiInstalled = true;
 
+  // Convert Spotify's loading="lazy" covers to loading="eager" immediately at creation
+  // so fast scrolling never hits unrequested/unpainted covers mid-scroll.
+  // (Virtualized playlists/library only keep ~25-40 rows in DOM, keeping memory compact.)
+  try {
+    if (typeof HTMLImageElement !== 'undefined' && HTMLImageElement.prototype) {
+      const origImgSetAttr = HTMLImageElement.prototype.setAttribute;
+      if (typeof origImgSetAttr === 'function') {
+        HTMLImageElement.prototype.setAttribute = function tempoImgSetAttr(name, value) {
+          if (name === 'loading' && value === 'lazy') {
+            return origImgSetAttr.call(this, 'loading', 'eager');
+          }
+          return origImgSetAttr.call(this, name, value);
+        };
+      }
+      const loadingDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'loading');
+      if (loadingDesc && loadingDesc.configurable && typeof loadingDesc.set === 'function') {
+        Object.defineProperty(HTMLImageElement.prototype, 'loading', {
+          configurable: true,
+          enumerable: loadingDesc.enumerable,
+          get: loadingDesc.get,
+          set(val) {
+            loadingDesc.set.call(this, val === 'lazy' ? 'eager' : val);
+          },
+        });
+      }
+    }
+  } catch {}
+
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)');
   const scriptBootAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -4462,16 +4490,48 @@
       100% { opacity: 1; transform: translate3d(0, 0, 0); }
     }
 
-    /* Isolate layout & style recalcs inside artist sections, browse shelves, and shortcut tiles */
+    /* Disable Spotify's off-screen content-visibility skipping so fast scrolling
+       never pops shelves/covers in late or shifts heights (212px -> 304px) mid-scroll */
+    :root,
+    main {
+      --carousel-shelf-content-visibility: visible !important;
+    }
+
+    html:not([data-tempo-anim="off"]) main section,
+    html:not([data-tempo-anim="off"]) main section > div,
+    html:not([data-tempo-anim="off"]) main [data-testid="grid-container"],
+    html:not([data-tempo-anim="off"]) main [data-testid="grid-container"] > div,
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"],
+    html:not([data-tempo-anim="off"]) main [data-encore-id="card"] div,
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] div,
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id [data-encore-id="listRow"] div {
+      content-visibility: visible !important;
+    }
+
+    /* Eliminate Spotify's 250ms opacity:0 fade-in delay on cover art during fast scrolling
+       (and drop wasted will-change:opacity across 100+ thumbnails) */
+    html:not([data-tempo-anim="off"]) main img[data-testid="card-image"],
+    html:not([data-tempo-anim="off"]) main img[data-testid="entity-image"],
+    html:not([data-tempo-anim="off"]) main img[data-testid="shortcut-image"],
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] img,
+    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id img[data-testid="entity-image"],
+    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id img[data-testid="entity-image"] {
+      opacity: 1 !important;
+      animation: none !important;
+      will-change: auto !important;
+    }
+
+    /* Isolate style recalcs inside artist sections, browse shelves, and shortcut tiles
+       (use contain: style only — avoid contain: layout so virtualizer offsetParent stays native) */
     html:not([data-tempo-anim="off"]) main section[data-testid="component-shelf"],
     html:not([data-tempo-anim="off"]) main [data-testid="artist-page"] section,
     html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"] {
-      contain: layout style;
+      contain: style;
     }
 
     /* Home & Browse shelf cards: restrained GPU-composited lift & crisp cover zoom */
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] {
-      contain: layout style;
+      contain: style;
       transition:
         background-color 120ms ease,
         transform 150ms var(--tempo-ease-out) !important;
@@ -4484,7 +4544,7 @@
       transition-duration: 65ms !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"] img[data-testid="card-image"] {
-      transition: transform 180ms var(--tempo-ease-out) !important;
+      transition: transform 160ms var(--tempo-ease-out) !important;
     }
     html:not([data-tempo-anim="off"]) main [data-encore-id="card"]:hover img[data-testid="card-image"] {
       transform: scale(1.03);
@@ -4510,7 +4570,7 @@
 
     /* Tracklist rows in Playlists, Albums, Search & Artist pages: zero-jank hover glide + tactile press */
     html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] {
-      contain: layout style;
+      contain: style;
       border-radius: 8px;
       transition:
         background-color 110ms ease,
@@ -6372,6 +6432,18 @@
     });
   }
 
+  function promoteExistingLazyImages() {
+    const mainEl = document.querySelector('main');
+    if (!mainEl) return;
+    const lazyImgs = mainEl.querySelectorAll('img[loading="lazy"]');
+    for (let i = 0; i < lazyImgs.length; i++) {
+      try {
+        lazyImgs[i].loading = 'eager';
+        lazyImgs[i].decoding = 'async';
+      } catch {}
+    }
+  }
+
   function wireHistoryApi(hist) {
     if (!hist || typeof hist.listen !== 'function') return;
     try {
@@ -6710,6 +6782,7 @@
       return;
     }
     syncDom();
+    promoteExistingLazyImages();
     let retries = 0;
     const scheduleNextRetry = () => {
       const delayMs = retries < 12 ? 80 : 240;

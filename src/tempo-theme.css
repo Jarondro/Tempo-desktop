@@ -3238,12 +3238,17 @@ ytmusic-nav-bar ytmusic-search-box.ytmusic-nav-bar {
    Unified Tempo Polish: Home/Browse Chips, Context Menus, Shelf Buttons, Cards
    ========================================================================= */
 
-/* Isolate layout & style invalidations inside dense artist/album/playlist lists */
+/* Isolate style invalidations inside dense artist/album/playlist lists
+   (use contain: style only so YTM iron-list/virtualizer offsetParent stays untouched) */
 ytmusic-browse-response ytmusic-responsive-list-item-renderer,
 ytmusic-browse-response ytmusic-two-row-item-renderer,
 #search-page ytmusic-responsive-list-item-renderer,
 #search-page ytmusic-two-row-item-renderer {
-  contain: layout style;
+  contain: style;
+}
+
+yt-img-shadow.ytmusic-thumbnail-renderer {
+  transition-duration: 60ms !important;
 }
 
 /* Browse / Home mood & category chips (Podcasty, Relax, Cvičení, Párty, ...) */
