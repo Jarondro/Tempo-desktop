@@ -3251,15 +3251,26 @@ yt-img-shadow.ytmusic-thumbnail-renderer {
   transition-duration: 60ms !important;
 }
 
-/* Simple, clean GPU page-open entrance when opening an Artist, Album, or Playlist in YTM */
+/* Simple, clean GPU page-open entrance when opening Home, Artist, Album, or Playlist in YTM */
 ytmusic-immersive-header-renderer,
 ytmusic-responsive-header-renderer,
-ytmusic-visual-header-renderer {
+ytmusic-visual-header-renderer,
+ytmusic-browse-response:not([hidden]) > #header ytmusic-chip-cloud-renderer {
   animation: tempo-ytm-page-in 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
-ytmusic-browse-response > #contents > ytmusic-section-list-renderer {
+ytmusic-browse-response:not([hidden]) > #contents > ytmusic-section-list-renderer {
   animation: tempo-ytm-page-in 320ms cubic-bezier(0.16, 1, 0.3, 1) 45ms backwards;
+}
+
+ytmusic-browse-response:not([hidden]) ytmusic-section-list-renderer > #contents > :nth-child(1) {
+  animation: tempo-ytm-page-in 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+ytmusic-browse-response:not([hidden]) ytmusic-section-list-renderer > #contents > :nth-child(2) {
+  animation: tempo-ytm-page-in 350ms cubic-bezier(0.16, 1, 0.3, 1) 45ms backwards;
+}
+ytmusic-browse-response:not([hidden]) ytmusic-section-list-renderer > #contents > :nth-child(3) {
+  animation: tempo-ytm-page-in 370ms cubic-bezier(0.16, 1, 0.3, 1) 90ms backwards;
 }
 
 @keyframes tempo-ytm-page-in {
@@ -3277,7 +3288,9 @@ ytmusic-browse-response > #contents > ytmusic-section-list-renderer {
   ytmusic-immersive-header-renderer,
   ytmusic-responsive-header-renderer,
   ytmusic-visual-header-renderer,
-  ytmusic-browse-response > #contents > ytmusic-section-list-renderer {
+  ytmusic-browse-response:not([hidden]) > #header ytmusic-chip-cloud-renderer,
+  ytmusic-browse-response:not([hidden]) > #contents > ytmusic-section-list-renderer,
+  ytmusic-browse-response:not([hidden]) ytmusic-section-list-renderer > #contents > :nth-child(-n + 3) {
     animation: none !important;
   }
 }

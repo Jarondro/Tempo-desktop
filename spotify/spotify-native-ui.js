@@ -4509,7 +4509,6 @@
     }
 
     html:not([data-tempo-anim="off"]) main:not([data-tempo-page-phase="b"]) :is(
-      section[data-testid="home-page"],
       section[data-testid="browse-page"],
       section[data-testid="search-page"],
       section[data-testid="collection-page"],
@@ -4520,7 +4519,6 @@
       animation: tempo-sp-page-in-a 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
     }
     html:not([data-tempo-anim="off"]) main[data-tempo-page-phase="b"] :is(
-      section[data-testid="home-page"],
       section[data-testid="browse-page"],
       section[data-testid="search-page"],
       section[data-testid="collection-page"],
@@ -4529,6 +4527,44 @@
       section[data-testid="user-page"]
     ) {
       animation: tempo-sp-page-in-b 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+
+    /* Clean staggered cascade when returning to Home (shortcuts + top 3 visible shelves only;
+       shelves 5+ stay unanimated so fast scrolling never triggers animations) */
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] {
+      animation: tempo-sp-home-fade 220ms ease-out backwards;
+    }
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] > div > section:nth-child(1) {
+      animation: tempo-sp-home-row-in 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] > div > section:nth-child(2) {
+      animation: tempo-sp-home-shelf-in 350ms cubic-bezier(0.16, 1, 0.3, 1) 45ms backwards;
+    }
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] > div > section:nth-child(3) {
+      animation: tempo-sp-home-shelf-in 370ms cubic-bezier(0.16, 1, 0.3, 1) 90ms backwards;
+    }
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] > div > section:nth-child(4) {
+      animation: tempo-sp-home-shelf-in 390ms cubic-bezier(0.16, 1, 0.3, 1) 130ms backwards;
+    }
+    @keyframes tempo-sp-home-fade {
+      0% { opacity: 0; }
+      100% { opacity: 1; }
+    }
+    @keyframes tempo-sp-home-row-in {
+      0% { opacity: 0; transform: translate3d(var(--tempo-nav-dx, 0px), 14px, 0) scale(0.988); }
+      100% { opacity: 1; transform: none; }
+    }
+    @keyframes tempo-sp-home-shelf-in {
+      0% { opacity: 0; transform: translate3d(var(--tempo-nav-dx, 0px), 22px, 0); }
+      100% { opacity: 1; transform: none; }
+    }
+    html:not([data-tempo-anim="off"]) #global-nav-bar [data-testid="home-button"][data-tempo-sp-anim="home"] svg {
+      animation: tempo-sp-home-btn-pop 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    @keyframes tempo-sp-home-btn-pop {
+      0% { transform: scale(0.86); }
+      55% { transform: scale(1.12); }
+      100% { transform: scale(1); }
     }
 
     @keyframes tempo-sp-hdr-in-a {
@@ -5721,6 +5757,7 @@
       #history-panel,
       main,
       main section[data-testid],
+      main section[data-testid="home-page"] > div > section,
       main [data-testid="entity-header"],
       main [data-testid="action-bar"],
       main [data-testid="playlist-tracklist"],
@@ -5916,6 +5953,17 @@
       if (!prefs.animEnabled || REDUCED_MOTION.matches) return;
       const target = event.target instanceof Element ? event.target : null;
       if (!target) return;
+
+      const homeBtn = target.closest('#global-nav-bar [data-testid="home-button"]');
+      if (homeBtn) {
+        pendingNavDir = 0;
+        pendingNavDirAt = performance.now();
+        triggerAnim(homeBtn, 'home', 320);
+        const mainEl = document.querySelector('main');
+        if (mainEl) mainEl.style.setProperty('--tempo-nav-dx', '0px');
+        disarmSameNodePageReveal();
+        return;
+      }
 
       const navBtn = target.closest(
         '#global-nav-bar [data-testid="top-bar-back-button"], #global-nav-bar [data-testid="top-bar-forward-button"]',
