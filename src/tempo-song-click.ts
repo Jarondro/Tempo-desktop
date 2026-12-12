@@ -125,8 +125,19 @@ function getPlayerBarTargetRect(): { left: number; top: number; width: number; h
   );
   if (thumbWrap) {
     const r = thumbWrap.getBoundingClientRect();
-    if (r.width >= 24 && r.height >= 24 && r.bottom > window.innerHeight - 160) {
-      return { left: r.left, top: r.top, width: r.width, height: r.height, el: thumbWrap };
+    if (r.width >= 24 && r.height >= 24 && r.top > window.innerHeight - 180) {
+      // If ytmusic-player-bar is currently mid-slide-up (translateY > 0), compensate for its
+      // temporary vertical offset so the flying cover targets the exact final resting position.
+      const bar = thumbWrap.closest<HTMLElement>('ytmusic-player-bar, ytmusic-miniplayer');
+      const barBottom = bar ? bar.getBoundingClientRect().bottom : window.innerHeight;
+      const slideOffsetY = Math.max(0, barBottom - window.innerHeight);
+      return {
+        left: r.left,
+        top: r.top - slideOffsetY,
+        width: r.width,
+        height: r.height,
+        el: thumbWrap,
+      };
     }
   }
   const isRtl = document.documentElement.dir === 'rtl';
@@ -138,6 +149,11 @@ function getPlayerBarTargetRect(): { left: number; top: number; width: number; h
     height: size,
     el: thumbWrap,
   };
+}
+
+function formatSafeCssUrl(src: string): string | null {
+  if (!/^https?:\/\/[^\s"'()\\<>]+$/i.test(src)) return null;
+  return `url("${src}")`;
 }
 
 function parseBorderRadiusPx(el: HTMLElement | null, fallback: number): number {
@@ -230,7 +246,7 @@ export function mountTempoSongClick() {
     }
   };
 
-  const triggerDockCatch = (targetEl: HTMLElement | null) => {
+  const triggerDockCatch = (targetEl: HTMLElement | null, landedImgSrc?: string) => {
     const thumb =
       targetEl?.isConnected
         ? targetEl
@@ -238,6 +254,19 @@ export function mountTempoSongClick() {
             'ytmusic-player-bar .thumbnail-image-wrapper, ytmusic-miniplayer .ytmusicTrackInfoThumbnailWrapper',
           );
     if (!thumb) return;
+
+    // Seed the player-bar thumbnail wrapper with the landed song's already-cached artwork so
+    // YouTube Music clearing <img src=""> while loading never flashes an empty or broken box.
+    if (landedImgSrc) {
+      const cssUrl = formatSafeCssUrl(landedImgSrc);
+      if (cssUrl) {
+        thumb.style.setProperty('--tempo-bar-fallback-art', cssUrl);
+      }
+      const barImg = thumb.querySelector<HTMLImageElement>('img');
+      if (barImg && (!barImg.getAttribute('src') || !barImg.complete || barImg.naturalWidth === 0)) {
+        barImg.setAttribute('data-tempo-img-empty', 'true');
+      }
+    }
 
     // Tactile cushioned catch pulse on the bottom player bar thumbnail (100% native GPU CSS @keyframes).
     if (activeCatchEl && activeCatchEl !== thumb) {
@@ -334,7 +363,7 @@ export function mountTempoSongClick() {
     const dy = targetCy - startCy;
     const dist = Math.hypot(dx, dy);
     if (dist < 48) {
-      triggerDockCatch(target.el);
+      triggerDockCatch(target.el, imgSrc);
       return;
     }
 
@@ -374,6 +403,10 @@ export function mountTempoSongClick() {
     img.src = imgSrc;
     img.alt = '';
     img.decoding = 'async';
+    img.onerror = () => {
+      if (activeFlyEl === flyX) activeFlyEl = null;
+      flyX.remove();
+    };
     flyCard.append(img);
     flyY.append(flyCard);
     flyX.append(flyY);
@@ -446,7 +479,7 @@ export function mountTempoSongClick() {
 
       activeDockTimer = window.setTimeout(() => {
         activeDockTimer = undefined;
-        triggerDockCatch(liveTarget.el);
+        triggerDockCatch(liveTarget.el, imgSrc);
       }, Math.round(duration * 0.84));
     });
   };
@@ -508,7 +541,13 @@ export function mountTempoSongClick() {
       const thumbEl = thumbWrap ?? img;
       const thumbRect = thumbEl?.getBoundingClientRect();
       const imgSrc = img?.currentSrc || img?.getAttribute('src') || '';
-      const hasValidSrc = Boolean(imgSrc && !imgSrc.startsWith('data:'));
+      const hasValidSrc = Boolean(
+        imgSrc &&
+        /^https?:\/\//i.test(imgSrc) &&
+        img &&
+        img.complete &&
+        img.naturalWidth > 0,
+      );
 
       if (kind === 'card' || kind === 'shelf-card') {
         if (thumbRect && thumbRect.width > 16 && thumbRect.height > 16) {

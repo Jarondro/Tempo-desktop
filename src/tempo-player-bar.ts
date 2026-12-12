@@ -309,7 +309,62 @@ export function mountTempoPlayerBar() {
     }
   }
 
+  let cachedThumbWrapEl: HTMLElement | null = null;
+  let boundThumbImg: HTMLImageElement | null = null;
+
+  function formatSafeCssUrl(src: string): string | null {
+    if (!/^https?:\/\/[^\s"'()\\<>]+$/i.test(src)) return null;
+    return `url("${src}")`;
+  }
+
+  function syncThumbImageState(bar: AttachedBar) {
+    if (!cachedThumbWrapEl?.isConnected) {
+      cachedThumbWrapEl = bar.root.querySelector<HTMLElement>(
+        '.thumbnail-image-wrapper, .ytmusicTrackInfoThumbnailWrapper',
+      );
+    }
+    if (!cachedThumbEl?.isConnected) {
+      cachedThumbEl = bar.root.querySelector<HTMLImageElement>(
+        '.thumbnail-image-wrapper > img, .ytmusicTrackInfoThumbnail',
+      );
+    }
+    const img = cachedThumbEl;
+    if (!img) return;
+    if (boundThumbImg !== img) {
+      boundThumbImg = img;
+      const onImgState = () => {
+        if (currentBar) syncThumbImageState(currentBar);
+      };
+      img.addEventListener('load', onImgState, { passive: true });
+      img.addEventListener('error', onImgState, { passive: true });
+    }
+    const rawSrc = img.getAttribute('src') ?? '';
+    const isLoaded = Boolean(
+      rawSrc &&
+      !rawSrc.startsWith('data:image/gif') &&
+      img.complete &&
+      img.naturalWidth > 0,
+    );
+    if (isLoaded) {
+      img.removeAttribute('data-tempo-img-empty');
+      const cssUrl = formatSafeCssUrl(img.currentSrc || rawSrc);
+      if (cssUrl && cachedThumbWrapEl) {
+        cachedThumbWrapEl.style.setProperty('--tempo-bar-fallback-art', cssUrl);
+      }
+    } else {
+      img.setAttribute('data-tempo-img-empty', 'true');
+      if (rawSrc && !rawSrc.startsWith('data:image/gif') && typeof img.decode === 'function') {
+        img.decode().then(() => {
+          if (currentBar && cachedThumbEl === img && img.complete && img.naturalWidth > 0) {
+            syncThumbImageState(currentBar);
+          }
+        }).catch(() => {});
+      }
+    }
+  }
+
   function checkTrackTransition(bar: AttachedBar) {
+    syncThumbImageState(bar);
     if (!cachedTitleEl?.isConnected) {
       cachedTitleEl = bar.root.querySelector<HTMLElement>(
         '.content-info-wrapper .title, .ytmusicTrackInfoTitle',
@@ -1176,7 +1231,10 @@ export function mountTempoPlayerBar() {
   }
 
   const timeObserver = new MutationObserver(scheduleTimeSync);
-  const trackObserver = new MutationObserver(scheduleTrackCheck);
+  const trackObserver = new MutationObserver(() => {
+    if (currentBar) syncThumbImageState(currentBar);
+    scheduleTrackCheck();
+  });
 
   function detach() {
     stopSmoothLoop();
@@ -1215,6 +1273,8 @@ export function mountTempoPlayerBar() {
     cachedTitleEl = null;
     cachedSubtitleEl = null;
     cachedThumbEl = null;
+    cachedThumbWrapEl = null;
+    boundThumbImg = null;
     cachedVolControls = null;
     if (suppressClickTimer !== undefined) {
       clearTimeout(suppressClickTimer);

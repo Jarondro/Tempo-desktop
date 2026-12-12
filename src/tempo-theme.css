@@ -1438,7 +1438,11 @@ ytmusic-app-layout#layout:not(.pip, [player-fullscreened])
     border-radius: 7px;
     margin: 0;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.05);
+    background-color: rgba(255, 255, 255, 0.05);
+    background-image: var(--tempo-bar-fallback-art, none);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
     transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -1456,6 +1460,17 @@ ytmusic-app-layout#layout:not(.pip, [player-fullscreened])
     min-width: 0;
     border-radius: 0;
     object-fit: cover;
+  }
+
+  /* Never show Chromium's broken-image icon/border while YTM clears or reloads artwork */
+  :is(.thumbnail-image-wrapper > img, .ytmusicTrackInfoThumbnail):is(
+    :not([src]),
+    [src=''],
+    [src^='data:image/gif'],
+    [data-tempo-img-empty='true']
+  ) {
+    opacity: 0 !important;
+    visibility: hidden !important;
   }
 
   /* Smooth track-change entrance choreography on thumbnail, title & artist
@@ -3592,11 +3607,11 @@ ytmusic-browse-response ytmusic-responsive-list-item-renderer ytmusic-thumbnail-
 
 @keyframes tempo-song-dock-ring-pop {
   from {
-    transform: scale(0.94);
-    opacity: 0.68;
+    transform: scale(0.96);
+    opacity: 0.42;
   }
   to {
-    transform: scale(1.28);
+    transform: scale(1.24);
     opacity: 0;
   }
 }
@@ -3694,6 +3709,13 @@ ytmusic-browse-response ytmusic-responsive-list-item-renderer ytmusic-thumbnail-
   object-fit: cover;
 }
 
+.tempo-song-fly-card > img:is(:not([src]), [src=''], [src^='data:image/gif']),
+ytmusic-player-bar .thumbnail-image-wrapper > img:is(:not([src]), [src=''], [src^='data:image/gif'], [data-tempo-img-empty='true']),
+ytmusic-miniplayer .ytmusicTrackInfoThumbnail:is(:not([src]), [src=''], [src^='data:image/gif'], [data-tempo-img-empty='true']) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
 [data-tempo-dock-catch] {
   will-change: transform;
   animation: tempo-dock-catch-pulse 300ms linear;
@@ -3703,8 +3725,8 @@ ytmusic-browse-response ytmusic-responsive-list-item-renderer ytmusic-thumbnail-
   position: fixed;
   z-index: 3;
   border-radius: 9px;
-  border: 1px solid color-mix(in srgb, var(--tempo-accent) 52%, rgba(255, 255, 255, 0.72));
-  box-shadow: 0 0 12px color-mix(in srgb, var(--tempo-accent) 26%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tempo-accent) 44%, rgba(255, 255, 255, 0.28));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--tempo-accent) 20%, transparent);
   box-sizing: border-box;
   pointer-events: none;
   transform-origin: center center;
