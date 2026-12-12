@@ -41,8 +41,7 @@ const titleStyle = cacheNoArgs(
       padding: 4px 4px 4px 74px;
     }
 
-    ytmusic-app:has(ytmusic-player[player-ui-state='FULLSCREEN'])
-      ~ &:not([data-show='true']) {
+    html[data-tempo-player-fullscreen='true'] &:not([data-show='true']) {
       transform: translateY(calc(-1 * var(--menu-bar-height, 32px)));
     }
   `,
@@ -80,14 +79,77 @@ export const TitleBar = (props: TitleBarProps) => {
     if (isIntegratedWindowsBar) {
       document.documentElement.dataset.tempoIntegratedTitlebar = 'true';
     }
+
+    const syncYtmShell = () => {
+      const hasShell = Boolean(
+        document.querySelector('ytmusic-nav-bar') ||
+          document.querySelector('ytmusic-app > ytmusic-app-layout#layout'),
+      );
+      if (hasShell) {
+        document.documentElement.dataset.tempoHasYtmShell = 'true';
+      } else {
+        delete document.documentElement.dataset.tempoHasYtmShell;
+      }
+      return hasShell;
+    };
+
+    let shellObserver: MutationObserver | null = null;
+    let layoutFullscreenObserver: MutationObserver | null = null;
+
+    const syncFullscreen = () => {
+      const layout = document.querySelector('ytmusic-app-layout#layout');
+      const player = document.querySelector('ytmusic-player');
+      const isFs = Boolean(
+        document.fullscreenElement ||
+          layout?.hasAttribute('player-fullscreened') ||
+          player?.getAttribute('player-ui-state') === 'FULLSCREEN',
+      );
+      if (isFs) {
+        document.documentElement.dataset.tempoPlayerFullscreen = 'true';
+      } else {
+        delete document.documentElement.dataset.tempoPlayerFullscreen;
+      }
+    };
+
+    const attachLayoutFullscreenObserver = () => {
+      if (layoutFullscreenObserver) return;
+      const layout = document.querySelector('ytmusic-app-layout#layout');
+      if (!layout) return;
+      layoutFullscreenObserver = new MutationObserver(syncFullscreen);
+      layoutFullscreenObserver.observe(layout, {
+        attributes: true,
+        attributeFilter: ['player-fullscreened'],
+      });
+      syncFullscreen();
+    };
+
+    if (!syncYtmShell()) {
+      shellObserver = new MutationObserver(() => {
+        if (syncYtmShell()) {
+          attachLayoutFullscreenObserver();
+          shellObserver?.disconnect();
+          shellObserver = null;
+        }
+      });
+      shellObserver.observe(document.documentElement, { childList: true, subtree: true });
+    } else {
+      attachLayoutFullscreenObserver();
+    }
+
     props.ipc.on('window-maximize', refetch);
     props.ipc.on('window-unmaximize', refetch);
+    document.addEventListener('fullscreenchange', syncFullscreen, { passive: true });
     window.addEventListener('mousemove', trackMouse, { passive: true });
     document.addEventListener('scroll', updateScroll, { capture: true, passive: true });
     onCleanup(() => {
+      shellObserver?.disconnect();
+      layoutFullscreenObserver?.disconnect();
       if (isIntegratedWindowsBar) {
         delete document.documentElement.dataset.tempoIntegratedTitlebar;
       }
+      delete document.documentElement.dataset.tempoHasYtmShell;
+      delete document.documentElement.dataset.tempoPlayerFullscreen;
+      document.removeEventListener('fullscreenchange', syncFullscreen);
       window.removeEventListener('mousemove', trackMouse);
       document.removeEventListener('scroll', updateScroll, true);
     });

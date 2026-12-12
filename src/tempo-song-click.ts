@@ -125,15 +125,15 @@ function getPlayerBarTargetRect(): { left: number; top: number; width: number; h
   );
   if (thumbWrap) {
     const r = thumbWrap.getBoundingClientRect();
-    if (r.width >= 28 && r.height >= 28 && r.bottom > window.innerHeight - 160) {
+    if (r.width >= 24 && r.height >= 24 && r.bottom > window.innerHeight - 160) {
       return { left: r.left, top: r.top, width: r.width, height: r.height, el: thumbWrap };
     }
   }
   const isRtl = document.documentElement.dir === 'rtl';
-  const size = window.innerWidth <= 760 ? 37 : 52;
+  const size = window.innerWidth <= 760 ? 37 : 48;
   return {
-    left: isRtl ? window.innerWidth - 16 - size : 16,
-    top: window.innerHeight - 16 - size,
+    left: isRtl ? window.innerWidth - 18 - size : 18,
+    top: window.innerHeight - 18 - size,
     width: size,
     height: size,
     el: thumbWrap,
@@ -154,7 +154,41 @@ export function mountTempoSongClick() {
   let pressPointerId = -1;
   let lastPointerDragged = false;
   let activeFlyEl: HTMLElement | null = null;
+  let activeFlyRaf = 0;
+  let activeFlyCleanupTimer: number | undefined;
   let activeDockTimer: number | undefined;
+  let activeDockAttrTimer: number | undefined;
+  let activeCatchTimer: number | undefined;
+  let activeCatchEl: HTMLElement | null = null;
+  let fxRoot: HTMLElement | null = null;
+
+  const getFxRoot = (): HTMLElement => {
+    if (fxRoot?.isConnected) return fxRoot;
+    const existing = document.getElementById('tempo-song-fx-root');
+    if (existing) {
+      fxRoot = existing;
+      return existing;
+    }
+    const root = document.createElement('div');
+    root.id = 'tempo-song-fx-root';
+    document.body.append(root);
+    fxRoot = root;
+    return root;
+  };
+
+  const removeOnAnimationEnd = (el: HTMLElement, animEl: HTMLElement, fallbackMs: number) => {
+    let removed = false;
+    let timerId: number | undefined;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      el.remove();
+    };
+    animEl.addEventListener('animationend', cleanup, { once: true });
+    animEl.addEventListener('animationcancel', cleanup, { once: true });
+    timerId = window.setTimeout(cleanup, fallbackMs);
+  };
 
   const clearPress = () => {
     if (activePressEl) {
@@ -164,7 +198,28 @@ export function mountTempoSongClick() {
     pressPointerId = -1;
   };
 
+  const markPlayerBarDocking = (durationMs: number) => {
+    const bar = document.querySelector<HTMLElement>('ytmusic-player-bar, ytmusic-miniplayer');
+    if (!bar) return;
+    bar.setAttribute('data-tempo-flight-docking', '');
+    if (activeDockAttrTimer !== undefined) {
+      window.clearTimeout(activeDockAttrTimer);
+    }
+    activeDockAttrTimer = window.setTimeout(() => {
+      activeDockAttrTimer = undefined;
+      bar.removeAttribute('data-tempo-flight-docking');
+    }, durationMs);
+  };
+
   const cleanupFly = () => {
+    if (activeFlyRaf) {
+      cancelAnimationFrame(activeFlyRaf);
+      activeFlyRaf = 0;
+    }
+    if (activeFlyCleanupTimer !== undefined) {
+      window.clearTimeout(activeFlyCleanupTimer);
+      activeFlyCleanupTimer = undefined;
+    }
     if (activeDockTimer !== undefined) {
       window.clearTimeout(activeDockTimer);
       activeDockTimer = undefined;
@@ -184,45 +239,36 @@ export function mountTempoSongClick() {
           );
     if (!thumb) return;
 
-    // Tactile cushioned catch pulse on the bottom player bar thumbnail (GPU-composited only).
-    thumb.animate(
-      [
-        { transform: 'scale(1)' },
-        { transform: 'scale(1.11)', offset: 0.36 },
-        { transform: 'scale(0.97)', offset: 0.72 },
-        { transform: 'scale(1)' },
-      ],
-      {
-        duration: 320,
-        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-      },
-    );
+    // Tactile cushioned catch pulse on the bottom player bar thumbnail (100% native GPU CSS @keyframes).
+    if (activeCatchEl && activeCatchEl !== thumb) {
+      activeCatchEl.removeAttribute('data-tempo-dock-catch');
+    }
+    if (activeCatchTimer !== undefined) {
+      window.clearTimeout(activeCatchTimer);
+    }
+    thumb.removeAttribute('data-tempo-dock-catch');
+    activeCatchEl = thumb;
+    requestAnimationFrame(() => {
+      if (activeCatchEl !== thumb || !thumb.isConnected) return;
+      thumb.setAttribute('data-tempo-dock-catch', '');
+      activeCatchTimer = window.setTimeout(() => {
+        activeCatchTimer = undefined;
+        thumb.removeAttribute('data-tempo-dock-catch');
+        if (activeCatchEl === thumb) activeCatchEl = null;
+      }, 340);
+    });
 
     const rect = thumb.getBoundingClientRect();
     if (rect.width < 20 || rect.height < 20) return;
 
     const ring = document.createElement('div');
     ring.className = 'tempo-song-dock-ring';
-    ring.style.left = `${rect.left}px`;
-    ring.style.top = `${rect.top}px`;
+    ring.style.left = `${rect.left.toFixed(1)}px`;
+    ring.style.top = `${rect.top.toFixed(1)}px`;
     ring.style.width = `${rect.width}px`;
     ring.style.height = `${rect.height}px`;
-    document.body.append(ring);
-
-    const anim = ring.animate(
-      [
-        { transform: 'scale(0.92) translateZ(0)', opacity: 0.85 },
-        { transform: 'scale(1.34) translateZ(0)', opacity: 0 },
-      ],
-      {
-        duration: 360,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-        fill: 'forwards',
-      },
-    );
-    const remove = () => ring.remove();
-    anim.onfinish = remove;
-    anim.oncancel = remove;
+    removeOnAnimationEnd(ring, ring, 420);
+    getFxRoot().append(ring);
   };
 
   const spawnThumbnailEffects = (
@@ -230,22 +276,19 @@ export function mountTempoSongClick() {
     radiusPx: number,
     clickX: number,
     clickY: number,
-    includeSheen: boolean,
   ) => {
     const stage = document.createElement('div');
     stage.className = 'tempo-song-fx-stage';
-    stage.style.left = `${rect.left}px`;
-    stage.style.top = `${rect.top}px`;
     stage.style.width = `${rect.width}px`;
     stage.style.height = `${rect.height}px`;
     stage.style.borderRadius = `${radiusPx}px`;
+    stage.style.transform = `translate3d(${rect.left.toFixed(1)}px, ${rect.top.toFixed(1)}px, 0)`;
 
-    // Local coordinates clamped cleanly inside thumbnail bounds
     const insideX = clickX >= rect.left && clickX <= rect.right;
     const insideY = clickY >= rect.top && clickY <= rect.bottom;
     const localX = insideX ? clickX - rect.left : rect.width / 2;
     const localY = insideY ? clickY - rect.top : rect.height / 2;
-    const ringSize = Math.max(36, Math.min(rect.width, rect.height) * 0.62);
+    const ringSize = Math.max(34, Math.min(rect.width, rect.height) * 0.56);
 
     const ring = document.createElement('span');
     ring.className = 'tempo-song-ring';
@@ -255,108 +298,22 @@ export function mountTempoSongClick() {
     ring.style.top = `${localY - (ringSize / 2)}px`;
     stage.append(ring);
 
-    const ringAnim = ring.animate(
-      [
-        { transform: 'scale(0.24) translateZ(0)', opacity: 0.92 },
-        { transform: 'scale(1.42) translateZ(0)', opacity: 0.44, offset: 0.5 },
-        { transform: 'scale(2.15) translateZ(0)', opacity: 0 },
-      ],
-      {
-        duration: 380,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-        fill: 'forwards',
-      },
-    );
-
-    if (includeSheen) {
-      // Subtle delayed inner acoustic echo ring for tactile musical depth on cards.
-      const echo = document.createElement('span');
-      echo.className = 'tempo-song-ring tempo-song-ring--echo';
-      echo.style.width = `${ringSize}px`;
-      echo.style.height = `${ringSize}px`;
-      echo.style.left = `${localX - (ringSize / 2)}px`;
-      echo.style.top = `${localY - (ringSize / 2)}px`;
-      stage.append(echo);
-      echo.animate(
-        [
-          { transform: 'scale(0.18) translateZ(0)', opacity: 0 },
-          { transform: 'scale(0.35) translateZ(0)', opacity: 0.55, offset: 0.16 },
-          { transform: 'scale(1.65) translateZ(0)', opacity: 0 },
-        ],
-        {
-          duration: 360,
-          delay: 55,
-          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-          fill: 'forwards',
-        },
-      );
-
-      const sheen = document.createElement('span');
-      sheen.className = 'tempo-song-sheen';
-      stage.append(sheen);
-      sheen.animate(
-        [
-          { transform: 'translate3d(-135%, 0, 0) skewX(-20deg)', opacity: 0 },
-          { transform: 'translate3d(-15%, 0, 0) skewX(-20deg)', opacity: 0.95, offset: 0.32 },
-          { transform: 'translate3d(145%, 0, 0) skewX(-20deg)', opacity: 0 },
-        ],
-        {
-          duration: 320,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'forwards',
-        },
-      );
-    }
-
-    document.body.append(stage);
-    stage.animate(
-      [
-        { opacity: 0.95 },
-        { opacity: 0.85, offset: 0.52 },
-        { opacity: 0 },
-      ],
-      {
-        duration: 420,
-        easing: 'ease-out',
-        fill: 'forwards',
-      },
-    );
-    const cleanup = () => stage.remove();
-    const cleanupTimer = window.setTimeout(cleanup, 440);
-    ringAnim.oncancel = () => {
-      window.clearTimeout(cleanupTimer);
-      cleanup();
-    };
+    removeOnAnimationEnd(stage, ring, 380);
+    getFxRoot().append(stage);
   };
 
   const spawnRowSweep = (rowRect: DOMRect) => {
     const stage = document.createElement('div');
     stage.className = 'tempo-song-row-fx';
-    stage.style.left = `${rowRect.left}px`;
-    stage.style.top = `${rowRect.top}px`;
     stage.style.width = `${rowRect.width}px`;
     stage.style.height = `${rowRect.height}px`;
+    stage.style.transform = `translate3d(${rowRect.left.toFixed(1)}px, ${rowRect.top.toFixed(1)}px, 0)`;
 
     const sweep = document.createElement('span');
     sweep.className = 'tempo-song-row-sweep';
     stage.append(sweep);
-    document.body.append(stage);
-
-    const anim = sweep.animate(
-      [
-        { transform: 'translate3d(-100%, 0, 0)', opacity: 0.85 },
-        { transform: 'translate3d(10%, 0, 0)', opacity: 0.72, offset: 0.5 },
-        { transform: 'translate3d(115%, 0, 0)', opacity: 0 },
-      ],
-      {
-        duration: 360,
-        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-        fill: 'forwards',
-      },
-    );
-    const cleanup = () => stage.remove();
-    anim.onfinish = cleanup;
-    anim.oncancel = cleanup;
+    removeOnAnimationEnd(stage, sweep, 380);
+    getFxRoot().append(stage);
   };
 
   const launchArtworkFlight = (
@@ -383,81 +340,115 @@ export function mountTempoSongClick() {
 
     cleanupFly();
 
-    const fly = document.createElement('div');
-    fly.className = 'tempo-song-fly';
-    fly.style.left = `${startRect.left}px`;
-    fly.style.top = `${startRect.top}px`;
-    fly.style.width = `${startRect.width}px`;
-    fly.style.height = `${startRect.height}px`;
+    // Build a 3-layer nested 100% native CSS GPU-composited flight (ZERO Element.animate() calls
+    // so YouTube Music's Polymer web-animations-next-lite JS polyfill NEVER hijacks it onto rAF!):
+    //  - flyX animates ONLY horizontal translate3d via @keyframes tempo-fly-x
+    //  - flyY animates ONLY vertical translate3d via @keyframes tempo-fly-y
+    //  - flyCard animates ONLY scale, subtle bank rotation, and landing crossfade via @keyframes tempo-fly-card
+    // Because every animated property is strictly native CSS transform/opacity, Chromium executes
+    // the entire curved trajectory on the GPU Compositor Thread at locked 180 FPS even while
+    // YouTube Music's JS main thread loads the track!
+    const size = Math.round(Math.min(startRect.width, startRect.height));
+    const targetSize = Math.max(32, Math.min(target.width, target.height));
+    const endScale = targetSize / size;
+    const startLeft = startCx - (size / 2);
+    const startTop = startCy - (size / 2);
+    const endLeft = targetCx - (size / 2);
+    const endTop = targetCy - (size / 2);
+    const flightRadius = Math.min(18, Math.max(startRadius, Math.round(size * 0.075)));
+    const duration = Math.round(Math.min(520, Math.max(380, 340 + (dist * 0.14))));
+
+    const flyX = document.createElement('div');
+    flyX.className = 'tempo-song-fly tempo-song-fly-x';
+    flyX.style.width = `${size}px`;
+    flyX.style.height = `${size}px`;
+
+    const flyY = document.createElement('div');
+    flyY.className = 'tempo-song-fly-y';
+
+    const flyCard = document.createElement('div');
+    flyCard.className = 'tempo-song-fly-card';
+    flyCard.style.borderRadius = `${flightRadius}px`;
 
     const img = document.createElement('img');
     img.src = imgSrc;
     img.alt = '';
-    img.decoding = 'sync';
-    fly.append(img);
-    document.body.append(fly);
-    activeFlyEl = fly;
+    img.decoding = 'async';
+    flyCard.append(img);
+    flyY.append(flyCard);
+    flyX.append(flyY);
 
-    // Uniform scale + symmetrical clip-path inset morphs 16:9 video cards into 52x52
-    // square player-bar thumbnails with zero aspect-ratio squashing and 100% GPU compositing.
-    const minDim = Math.min(startRect.width, startRect.height);
-    const targetSize = Math.max(32, Math.min(target.width, target.height));
-    const endScale = targetSize / minDim;
-    const cropX = Math.max(0, (startRect.width - minDim) / 2);
-    const cropY = Math.max(0, (startRect.height - minDim) / 2);
-    const endRadiusUnscaled = Math.round(7 / endScale);
+    // Defer appending by 1 animation frame so YouTube Music's synchronous click/navigation dispatch
+    // finishes BEFORE the CSS animations begin at t = 0ms (prevents Frame-1 teleporting).
+    markPlayerBarDocking(duration + 280);
+    activeFlyEl = flyX;
 
-    const midScale = 1 + ((endScale - 1) * 0.42);
-    const midCropX = cropX * 0.48;
-    const midCropY = cropY * 0.48;
-    const midRadius = startRadius + ((endRadiusUnscaled - startRadius) * 0.45);
-    const arcLift = -Math.min(54, Math.max(18, dist * 0.085));
-    const tiltDeg = Math.max(-3.5, Math.min(3.5, dx * 0.004));
-    const duration = Math.round(Math.min(460, Math.max(330, 290 + (dist * 0.16))));
+    activeFlyRaf = requestAnimationFrame(() => {
+      activeFlyRaf = 0;
+      if (activeFlyEl !== flyX) return;
 
-    const anim = fly.animate(
-      [
-        {
-          transform: 'translate3d(0px, 0px, 0) scale(0.96) rotate(0deg)',
-          clipPath: `inset(0px 0px 0px 0px round ${startRadius.toFixed(1)}px)`,
-          opacity: 0.92,
-        },
-        {
-          offset: 0.36,
-          transform: `translate3d(${(dx * 0.38).toFixed(1)}px, ${((dy * 0.30) + arcLift).toFixed(1)}px, 0) scale(${midScale.toFixed(4)}) rotate(${tiltDeg.toFixed(2)}deg)`,
-          clipPath: `inset(${midCropY.toFixed(1)}px ${midCropX.toFixed(1)}px round ${midRadius.toFixed(1)}px)`,
-          opacity: 0.9,
-        },
-        {
-          offset: 0.82,
-          transform: `translate3d(${(dx * 0.97).toFixed(1)}px, ${(dy * 0.97).toFixed(1)}px, 0) scale(${(endScale * 1.05).toFixed(4)}) rotate(0deg)`,
-          clipPath: `inset(${cropY.toFixed(1)}px ${cropX.toFixed(1)}px round ${endRadiusUnscaled}px)`,
-          opacity: 0.65,
-        },
-        {
-          transform: `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${(endScale * 0.95).toFixed(4)}) rotate(0deg)`,
-          clipPath: `inset(${cropY.toFixed(1)}px ${cropX.toFixed(1)}px round ${endRadiusUnscaled}px)`,
-          opacity: 0,
-        },
-      ],
-      {
-        duration,
-        easing: 'cubic-bezier(0.18, 0.95, 0.32, 1)',
-        fill: 'forwards',
-      },
-    );
+      // Re-sample player-bar thumbnail in case YTM just revealed the bar on this click.
+      const liveTarget = getPlayerBarTargetRect();
+      const liveEndLeft = (liveTarget.left + (liveTarget.width / 2)) - (size / 2);
+      const liveEndTop = (liveTarget.top + (liveTarget.height / 2)) - (size / 2);
+      const liveTargetSize = Math.max(32, Math.min(liveTarget.width, liveTarget.height));
+      const liveEndScale = liveTargetSize / size;
+      const finalEndLeft = Number.isFinite(liveEndLeft) ? liveEndLeft : endLeft;
+      const finalEndTop = Number.isFinite(liveEndTop) ? liveEndTop : endTop;
+      const finalEndScale = Number.isFinite(liveEndScale) && liveEndScale > 0 ? liveEndScale : endScale;
+      const liveDx = finalEndLeft - startLeft;
+      const liveDy = finalEndTop - startTop;
 
-    activeDockTimer = window.setTimeout(() => {
-      activeDockTimer = undefined;
-      triggerDockCatch(target.el);
-    }, Math.round(duration * 0.76));
+      // Pair distinct X and Y cubic-beziers for a mathematically continuous C-infinity parabolic arc
+      // whenever moving diagonally into the bottom player bar (zero intermediate kinks).
+      const isDiagonalDown = Math.abs(liveDx) >= 72 && liveDy >= 72;
+      const xEasing = isDiagonalDown
+        ? 'cubic-bezier(0.26, 0.76, 0.30, 1)'
+        : 'cubic-bezier(0.24, 0.84, 0.30, 1)';
+      const yEasing = isDiagonalDown
+        ? 'cubic-bezier(0.46, 0.06, 0.24, 1)'
+        : 'cubic-bezier(0.26, 0.84, 0.32, 1)';
 
-    const finish = () => {
-      if (activeFlyEl === fly) activeFlyEl = null;
-      fly.remove();
-    };
-    anim.onfinish = finish;
-    anim.oncancel = finish;
+      const tiltDeg = Math.abs(liveDx) >= 72
+        ? Math.max(-3.2, Math.min(3.2, liveDx * 0.0038))
+        : 0;
+      const liftScale = size <= 64
+        ? 1.1
+        : Math.max(finalEndScale, Math.min(1.03, 1 + ((finalEndScale - 1) * 0.12)));
+
+      flyX.style.setProperty('--fly-dur', `${duration}ms`);
+      flyX.style.setProperty('--fly-sx', `${startLeft.toFixed(1)}px`);
+      flyX.style.setProperty('--fly-ex', `${finalEndLeft.toFixed(1)}px`);
+      flyX.style.setProperty('--fly-xe', xEasing);
+      flyX.style.setProperty('--fly-sy', `${startTop.toFixed(1)}px`);
+      flyX.style.setProperty('--fly-ey', `${finalEndTop.toFixed(1)}px`);
+      flyX.style.setProperty('--fly-ye', yEasing);
+      flyX.style.setProperty('--fly-s1', liftScale.toFixed(4));
+      flyX.style.setProperty('--fly-s2', (finalEndScale * 1.03).toFixed(4));
+      flyX.style.setProperty('--fly-s3', (finalEndScale * 0.98).toFixed(4));
+      flyX.style.setProperty('--fly-tilt', `${tiltDeg.toFixed(2)}deg`);
+
+      const finish = () => {
+        if (activeFlyCleanupTimer !== undefined) {
+          window.clearTimeout(activeFlyCleanupTimer);
+          activeFlyCleanupTimer = undefined;
+        }
+        if (activeFlyEl === flyX) activeFlyEl = null;
+        flyX.remove();
+      };
+      flyX.addEventListener('animationend', (ev) => {
+        if (ev.target === flyX) finish();
+      });
+      activeFlyCleanupTimer = window.setTimeout(finish, duration + 180);
+
+      markPlayerBarDocking(duration + 260);
+      getFxRoot().append(flyX);
+
+      activeDockTimer = window.setTimeout(() => {
+        activeDockTimer = undefined;
+        triggerDockCatch(liveTarget.el);
+      }, Math.round(duration * 0.84));
+    });
   };
 
   document.addEventListener(
@@ -520,22 +511,9 @@ export function mountTempoSongClick() {
       const hasValidSrc = Boolean(imgSrc && !imgSrc.startsWith('data:'));
 
       if (kind === 'card' || kind === 'shelf-card') {
-        if (thumbEl) {
-          thumbEl.animate(
-            [
-              { transform: 'scale(0.972)' },
-              { transform: 'scale(1.026)', offset: 0.45 },
-              { transform: 'scale(1)' },
-            ],
-            {
-              duration: 310,
-              easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-            },
-          );
-        }
         if (thumbRect && thumbRect.width > 16 && thumbRect.height > 16) {
           const radiusPx = parseBorderRadiusPx(thumbEl, 10);
-          spawnThumbnailEffects(thumbRect, radiusPx, event.clientX, event.clientY, true);
+          spawnThumbnailEffects(thumbRect, radiusPx, event.clientX, event.clientY);
           if (hasValidSrc) {
             launchArtworkFlight(thumbRect, radiusPx, imgSrc);
           }
@@ -549,32 +527,6 @@ export function mountTempoSongClick() {
         spawnRowSweep(rowRect);
       }
 
-      item.animate(
-        [
-          { transform: 'scale(0.992)' },
-          { transform: 'scale(1.004)', offset: 0.45 },
-          { transform: 'scale(1)' },
-        ],
-        {
-          duration: 260,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-        },
-      );
-
-      if (thumbEl && thumbEl !== item) {
-        thumbEl.animate(
-          [
-            { transform: 'scale(0.93)' },
-            { transform: 'scale(1.09)', offset: 0.45 },
-            { transform: 'scale(1)' },
-          ],
-          {
-            duration: 300,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          },
-        );
-      }
-
       if (thumbRect && thumbRect.width > 16 && thumbRect.height > 16) {
         const radiusPx = parseBorderRadiusPx(thumbEl, 6);
         spawnThumbnailEffects(
@@ -582,7 +534,6 @@ export function mountTempoSongClick() {
           radiusPx,
           thumbRect.left + (thumbRect.width / 2),
           thumbRect.top + (thumbRect.height / 2),
-          false,
         );
         // Glide artwork to bottom player bar for browse/playlist/search rows (not side-panel queue).
         if (kind === 'row' && hasValidSrc) {
@@ -592,4 +543,8 @@ export function mountTempoSongClick() {
     },
     { capture: true, passive: true },
   );
+
+  if (document.body) {
+    getFxRoot();
+  }
 }

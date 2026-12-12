@@ -4,7 +4,7 @@
 }
 
 /* The layout already scrolls below the menu. Keep the page from adding a second scrollbar. */
-body:has(> ytmusic-app > ytmusic-app-layout#layout) {
+html[data-tempo-has-ytm-shell='true'] body {
   overflow: hidden !important;
 }
 
@@ -107,16 +107,16 @@ ytmusic-player[player-ui-state='FULLSCREEN'] {
 /* Windows integrated titlebar: merge native - [] X directly into ytmusic-nav-bar
    with zero separate black titlebar strip above the app (only when ytmusic-nav-bar is present,
    preserving the standard top bar on Google sign-in / consent pages) */
-html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) {
+html[data-tempo-integrated-titlebar='true'][data-tempo-has-ytm-shell='true'] {
   --menu-bar-height: 0px !important;
 }
 
-html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) #ytmd-title-bar-main-panel {
+html[data-tempo-integrated-titlebar='true'][data-tempo-has-ytm-shell='true'] #ytmd-title-bar-main-panel {
   display: none !important;
 }
 
 html[data-tempo-integrated-titlebar='true'] ytmusic-nav-bar,
-html[data-tempo-integrated-titlebar='true']:has(ytmusic-nav-bar) #nav-bar-background.ytmusic-app-layout {
+html[data-tempo-integrated-titlebar='true'][data-tempo-has-ytm-shell='true'] #nav-bar-background.ytmusic-app-layout {
   -webkit-app-region: drag;
 }
 
