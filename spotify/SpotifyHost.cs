@@ -83,7 +83,261 @@ internal sealed class SpotifyHost : Form
         }
     }
 
+    private enum EdgeGuardRole
+    {
+        Top,
+        Left,
+        Right,
+        Bottom,
+    }
+
+    /// <summary>
+    /// Thin invisible (WS_EX_LAYERED, alpha=1) child strip placed strictly above embedded Spotify's
+    /// outer 5-6 DIP frame border so Spotify's Chrome_WidgetWin_1 never returns HTTOP/HTLEFT/HTRIGHT/
+    /// HTBOTTOM and never initiates its own SC_SIZE tug-of-war inside Tempo Desktop.
+    /// </summary>
+    private sealed class EdgeGuardStrip : Control
+    {
+        private const int CS_DBLCLKS = 0x0008;
+        private const int WS_CLIPSIBLINGS = 0x04000000;
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const uint LWA_ALPHA = 0x0002;
+        private const int WM_NCHITTEST = 0x0084;
+        private const int WM_SETCURSOR = 0x0020;
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_MOUSEMOVE = 0x0200;
+        private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_LBUTTONDBLCLK = 0x0203;
+        private const int WM_CAPTURECHANGED = 0x0215;
+        private const int HTCLIENT = 1;
+        private const int MA_ACTIVATE = 1;
+
+        public readonly EdgeGuardRole Role;
+        public Func<bool> IsParentZoomed;
+        public Func<double> GetScale;
+        public Action OnStartCaptionDrag;
+        public Action OnCaptionDoubleClick;
+        public Action<int> OnStartParentResize;
+        public Action OnClickFocusSpotify;
+
+        private bool dragArmed;
+        private bool layeredReady;
+        private PointStruct pressScreenPt;
+
+        public bool IsDragArmed { get { return dragArmed; } }
+        public bool IsLayeredReady { get { return layeredReady; } }
+
+        public EdgeGuardStrip(EdgeGuardRole role)
+        {
+            Role = role;
+            BackColor = Color.Black;
+            TabStop = false;
+            SetStyle(ControlStyles.Selectable, false);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= CS_DBLCLKS;
+                cp.Style |= WS_CLIPSIBLINGS;
+                cp.ExStyle |= WS_EX_LAYERED;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            layeredReady = SetLayeredWindowAttributes(Handle, 0, 1, LWA_ALPHA);
+            if (!layeredReady)
+            {
+                Visible = false;
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Color.Black);
+        }
+
+        private int ResolveResizeDirection(Point clientPt)
+        {
+            if (OnStartParentResize == null) return 0;
+            if (IsParentZoomed != null && IsParentZoomed()) return 0;
+            double scale = GetScale != null ? GetScale() : 1.0;
+            int cornerPx = Math.Max(14, (int)Math.Ceiling(16.0 * scale));
+            switch (Role)
+            {
+                case EdgeGuardRole.Top:
+                {
+                    int resizeBand = Math.Max(3, (int)Math.Ceiling(3.0 * scale));
+                    if (clientPt.Y >= resizeBand) return 0;
+                    if (clientPt.X < cornerPx) return WMSZ_TOPLEFT;
+                    return WMSZ_TOP;
+                }
+                case EdgeGuardRole.Left:
+                    return WMSZ_LEFT;
+                case EdgeGuardRole.Right:
+                    return WMSZ_RIGHT;
+                case EdgeGuardRole.Bottom:
+                    if (clientPt.X < cornerPx) return WMSZ_BOTTOMLEFT;
+                    if (clientPt.X >= Width - cornerPx) return WMSZ_BOTTOMRIGHT;
+                    return WMSZ_BOTTOM;
+                default:
+                    return 0;
+            }
+        }
+
+        private Cursor CursorForDirection(int dir)
+        {
+            switch (dir)
+            {
+                case WMSZ_TOP:
+                case WMSZ_BOTTOM:
+                    return Cursors.SizeNS;
+                case WMSZ_LEFT:
+                case WMSZ_RIGHT:
+                    return Cursors.SizeWE;
+                case WMSZ_TOPLEFT:
+                case WMSZ_BOTTOMRIGHT:
+                    return Cursors.SizeNWSE;
+                case WMSZ_TOPRIGHT:
+                case WMSZ_BOTTOMLEFT:
+                    return Cursors.SizeNESW;
+                default:
+                    return Cursors.Default;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCHITTEST)
+            {
+                m.Result = new IntPtr(HTCLIENT);
+                return;
+            }
+
+            if (m.Msg == WM_SETCURSOR)
+            {
+                PointStruct screenPt;
+                Cursor target = Cursors.Default;
+                if (GetCursorPos(out screenPt))
+                {
+                    Point local = PointToClient(new Point(screenPt.X, screenPt.Y));
+                    target = CursorForDirection(ResolveResizeDirection(local));
+                }
+                Cursor.Current = target;
+                m.Result = new IntPtr(1);
+                return;
+            }
+
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = new IntPtr(MA_ACTIVATE);
+                return;
+            }
+
+            if (m.Msg == WM_LBUTTONDBLCLK)
+            {
+                dragArmed = false;
+                ReleaseCapture();
+                if (Role == EdgeGuardRole.Top)
+                {
+                    var dbl = OnCaptionDoubleClick;
+                    if (dbl != null) dbl();
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_LBUTTONDOWN)
+            {
+                int lx = (short)(m.LParam.ToInt64() & 0xFFFF);
+                int ly = (short)((m.LParam.ToInt64() >> 16) & 0xFFFF);
+                int resizeDir = ResolveResizeDirection(new Point(lx, ly));
+                if (resizeDir != 0)
+                {
+                    dragArmed = false;
+                    var onResize = OnStartParentResize;
+                    if (onResize != null) onResize(resizeDir);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+
+                if (Role == EdgeGuardRole.Top)
+                {
+                    if (GetCursorPos(out pressScreenPt))
+                    {
+                        dragArmed = true;
+                        SetCapture(Handle);
+                    }
+                }
+                else
+                {
+                    var onFocus = OnClickFocusSpotify;
+                    if (onFocus != null) onFocus();
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_MOUSEMOVE)
+            {
+                if (dragArmed)
+                {
+                    if (!IsPrimaryMouseButtonDown())
+                    {
+                        dragArmed = false;
+                        ReleaseCapture();
+                    }
+                    else
+                    {
+                        PointStruct cur;
+                        if (GetCursorPos(out cur) &&
+                            (Math.Abs(cur.X - pressScreenPt.X) >= 4 || Math.Abs(cur.Y - pressScreenPt.Y) >= 4))
+                        {
+                            dragArmed = false;
+                            ReleaseCapture();
+                            var onDrag = OnStartCaptionDrag;
+                            if (onDrag != null) onDrag();
+                        }
+                    }
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_LBUTTONUP)
+            {
+                bool wasArmed = dragArmed;
+                dragArmed = false;
+                if (GetCapture() == Handle) ReleaseCapture();
+                if (wasArmed)
+                {
+                    var onFocus = OnClickFocusSpotify;
+                    if (onFocus != null) onFocus();
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_CAPTURECHANGED)
+            {
+                dragArmed = false;
+            }
+
+            base.WndProc(ref m);
+        }
+    }
+
     private readonly NativeHostPanel nativeHost = new NativeHostPanel();
+    private readonly EdgeGuardStrip topEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Top);
+    private readonly EdgeGuardStrip leftEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Left);
+    private readonly EdgeGuardStrip rightEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Right);
+    private readonly EdgeGuardStrip bottomEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Bottom);
     private readonly Panel fallbackTopBar = new Panel();
     private readonly LinkLabel status = new LinkLabel();
     private readonly ToolTip tips = new ToolTip();
@@ -222,6 +476,14 @@ internal sealed class SpotifyHost : Form
     private static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCapture(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetCapture();
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr window, int nCmdShow);
     [DllImport("user32.dll", SetLastError = true)]
@@ -244,6 +506,7 @@ internal sealed class SpotifyHost : Form
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
     private const uint SMTO_ABORTIFHUNG = 0x0002;
     private const uint WM_NULL = 0x0000;
     private const int VK_LBUTTON = 0x01;
@@ -252,9 +515,18 @@ internal sealed class SpotifyHost : Form
     private const int WM_SETFOCUS = 0x0007;
     private const int WM_MOUSEACTIVATE = 0x0021;
     private const uint WM_SYSCOMMAND = 0x0112;
+    private const int SC_SIZE = 0xF000;
     private const int SC_MOVE = 0xF010;
     private const int SC_MAXIMIZE = 0xF030;
     private const int SC_RESTORE = 0xF120;
+    private const int WMSZ_LEFT = 1;
+    private const int WMSZ_RIGHT = 2;
+    private const int WMSZ_TOP = 3;
+    private const int WMSZ_TOPLEFT = 4;
+    private const int WMSZ_TOPRIGHT = 5;
+    private const int WMSZ_BOTTOM = 6;
+    private const int WMSZ_BOTTOMLEFT = 7;
+    private const int WMSZ_BOTTOMRIGHT = 8;
     private const int HTCAPTION = 2;
     private const int RGN_DIFF = 4;
     private const int MA_ACTIVATE = 1;
@@ -470,6 +742,7 @@ internal sealed class SpotifyHost : Form
             if (nativeController.IsAttached)
             {
                 nativeController.SyncLayout(nativeHost, CurrentDpi(), force: false);
+                UpdateEdgeGuards();
             }
         };
 
@@ -486,10 +759,11 @@ internal sealed class SpotifyHost : Form
         Controls.Add(status);
         Controls.Add(fallbackTopBar);
         Controls.Add(recovery);
+        ConfigureEdgeGuards();
 
         follow.Interval = 50;
         follow.Tick += (sender, args) => UpdateActivation();
-        dragVerifyTimer.Interval = 20;
+        dragVerifyTimer.Interval = 65;
         dragVerifyTimer.Tick += (sender, args) => OnVerifyNativeDrag();
         manualDragTimer.Interval = 8;
         manualDragTimer.Tick += (sender, args) => OnManualDragTick();
@@ -598,9 +872,117 @@ internal sealed class SpotifyHost : Form
         double scale = Math.Max(1.0, dpi / 96.0);
         int cutW = (int)Math.Ceiling(142.0 * scale);
         int cutH = (int)Math.Ceiling(64.0 * scale);
-        int topGap = IsZoomed(parent) ? 0 : Math.Max(3, (int)Math.Ceiling(4.0 * scale));
-        if (pt.Y < hostBounds.Top + topGap) return true;
         return pt.X >= hostBounds.Right - cutW && pt.Y < hostBounds.Top + cutH;
+    }
+
+    private void ConfigureEdgeGuards()
+    {
+        bool overlayCaption = integratedOverlay && header == 0;
+        var guards = new[] { topEdgeGuard, leftEdgeGuard, rightEdgeGuard, bottomEdgeGuard };
+        foreach (var g in guards)
+        {
+            g.Visible = false;
+            g.IsParentZoomed = () => parent != IntPtr.Zero && IsWindow(parent) && IsZoomed(parent);
+            g.GetScale = () => Math.Max(1.0, CurrentDpi() / 96.0);
+            g.OnStartCaptionDrag = overlayCaption ? (Action)HandleCaptionDrag : null;
+            g.OnCaptionDoubleClick = overlayCaption ? (Action)HandleCaptionDoubleClick : null;
+            g.OnStartParentResize = overlayCaption ? (Action<int>)HandleParentEdgeResize : null;
+            g.OnClickFocusSpotify = () =>
+            {
+                if (initialized && nativeController.IsAttached)
+                {
+                    nativeController.FocusSpotify(forceActivate: true);
+                }
+            };
+            // Parent guards to SpotifyHost (strictly above nativeHost in Z-order) so embedded
+            // spotifyHwnd inside nativeHost can NEVER rise above them on click/focus.
+            Controls.Add(g);
+            Controls.SetChildIndex(g, 0);
+        }
+    }
+
+    private bool IsAnyEdgeGuardActive()
+    {
+        return topEdgeGuard.IsDragArmed ||
+               leftEdgeGuard.IsDragArmed ||
+               rightEdgeGuard.IsDragArmed ||
+               bottomEdgeGuard.IsDragArmed;
+    }
+
+    private void UpdateEdgeGuards()
+    {
+        if (closingHost || IsDisposed || !IsHandleCreated || !nativeHost.IsHandleCreated) return;
+        if (!initialized || !nativeController.IsAttached || !nativeHost.Visible)
+        {
+            topEdgeGuard.Visible = false;
+            leftEdgeGuard.Visible = false;
+            rightEdgeGuard.Visible = false;
+            bottomEdgeGuard.Visible = false;
+            return;
+        }
+
+        int ox = nativeHost.Left;
+        int oy = nativeHost.Top;
+        int w = Math.Max(1, nativeHost.ClientSize.Width);
+        int h = Math.Max(1, nativeHost.ClientSize.Height);
+        double scale = Math.Max(1.0, CurrentDpi() / 96.0);
+
+        int topPx = Math.Max(6, (int)Math.Ceiling(6.0 * scale));
+        int sidePx = Math.Max(5, (int)Math.Ceiling(5.0 * scale));
+        int cutW = (integratedOverlay && header == 0)
+            ? Math.Min((int)Math.Ceiling(142.0 * scale), Math.Max(1, w / 3))
+            : 0;
+        int cutH = (integratedOverlay && header == 0)
+            ? Math.Min((int)Math.Ceiling(64.0 * scale), Math.Max(1, h / 4))
+            : 0;
+
+        int topW = Math.Max(1, w - cutW);
+        int leftH = Math.Max(1, h - topPx - sidePx);
+        int rightTop = cutH > 0 ? cutH : topPx;
+        int rightH = Math.Max(1, h - rightTop - sidePx);
+
+        PlaceEdgeGuard(topEdgeGuard, ox, oy, topW, topPx);
+        PlaceEdgeGuard(leftEdgeGuard, ox, oy + topPx, sidePx, leftH);
+        PlaceEdgeGuard(rightEdgeGuard, ox + Math.Max(0, w - sidePx), oy + rightTop, sidePx, rightH);
+        PlaceEdgeGuard(bottomEdgeGuard, ox, oy + Math.Max(0, h - sidePx), w, sidePx);
+    }
+
+    private static void PlaceEdgeGuard(EdgeGuardStrip guard, int x, int y, int w, int h)
+    {
+        if (w <= 0 || h <= 0)
+        {
+            guard.Visible = false;
+            return;
+        }
+        guard.Bounds = new Rectangle(x, y, w, h);
+        if (!guard.Visible) guard.Visible = true;
+        if (guard.IsHandleCreated)
+        {
+            if (!guard.IsLayeredReady)
+            {
+                guard.Visible = false;
+                return;
+            }
+            SetWindowPos(guard.Handle, IntPtr.Zero, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    private void HandleParentEdgeResize(int wmsz)
+    {
+        if (closingHost || IsDisposed || !initialized) return;
+        if (parent == IntPtr.Zero || !IsWindow(parent) || IsZoomed(parent)) return;
+        if (!IsPrimaryMouseButtonDown()) return;
+
+        PointStruct pt;
+        if (!GetCursorPos(out pt)) return;
+        if (!EnsureParentForegroundForCaptionAction(pt)) return;
+
+        StopManualParentDrag(snapIfAtTop: false);
+        focusRetryTicks = 0;
+        suppressFocusUntilMs = focusClock.ElapsedMilliseconds + 600;
+
+        nativeController.ReleaseCaptureForParentDrag(parent);
+        PostMessage(parent, WM_SYSCOMMAND, new IntPtr(SC_SIZE | wmsz), MakeLParam(pt.X, pt.Y));
     }
 
     private bool IsCursorInsideNativeHost(out PointStruct pt, out Rect bounds)
@@ -750,15 +1132,9 @@ internal sealed class SpotifyHost : Form
         bool zoomed = IsZoomed(parent);
         uint dpi = CurrentDpi();
         double scale = Math.Max(1.0, dpi / 96.0);
-        int topEdge = zoomed ? Math.Min(bounds.Top, bounds.Top - 8) : bounds.Top;
+        int topEdge = bounds.Top - (int)Math.Ceiling(12.0 * scale);
         if (pt.Y < topEdge) return false;
-        if (!zoomed && IsPointInOverlayCutout(pt, bounds, dpi)) return false;
-        if (zoomed)
-        {
-            int cutW = (int)Math.Ceiling(142.0 * scale);
-            int cutH = (int)Math.Ceiling(64.0 * scale);
-            if (pt.X >= bounds.Right - cutW && pt.Y < bounds.Top + cutH) return false;
-        }
+        if (IsPointInOverlayCutout(pt, bounds, dpi)) return false;
         int captionBarH = (int)Math.Ceiling(maxHeightDip * scale);
         return pt.Y < bounds.Top + captionBarH;
     }
@@ -964,6 +1340,12 @@ internal sealed class SpotifyHost : Form
             StopManualParentDrag(snapIfAtTop: false);
             return;
         }
+        if (IsParentInMoveSize())
+        {
+            // Native Windows SC_MOVE modal loop entered; yield immediately so we never fight it.
+            StopManualParentDrag(snapIfAtTop: false);
+            return;
+        }
         if (!IsPrimaryMouseButtonDown())
         {
             StopManualParentDrag(snapIfAtTop: true);
@@ -1090,10 +1472,12 @@ internal sealed class SpotifyHost : Form
 
         if (manualDragActive) return;
 
+        bool parentInMoveSize = IsParentInMoveSize();
+
         // Keep SpotifyHost hidden behind Electron's HTML backdrop until native Spotify attaches.
         if (initialized)
         {
-            FitParent(restored || GetTopWindow(parent) != Handle);
+            FitParent(!parentInMoveSize && (restored || GetTopWindow(parent) != Handle));
         }
 
         if (initialized)
@@ -1139,14 +1523,21 @@ internal sealed class SpotifyHost : Form
             bool cursorInside = IsCursorInsideNativeHost(out cursorPt, out hostRect);
             double scaleNow = Math.Max(1.0, CurrentDpi() / 96.0);
             int captionBarH = (int)Math.Ceiling(64.0 * scaleNow);
-            bool cursorInTopOrEdge = !cursorInside || cursorPt.Y < hostRect.Top + captionBarH;
+            int sideGuardPx = Math.Max(6, (int)Math.Ceiling(6.0 * scaleNow));
+            bool cursorInTopOrEdge =
+                !cursorInside ||
+                cursorPt.Y < hostRect.Top + captionBarH ||
+                cursorPt.X < hostRect.Left + sideGuardPx ||
+                cursorPt.X >= hostRect.Right - sideGuardPx ||
+                cursorPt.Y >= hostRect.Bottom - sideGuardPx;
             bool mouseDownNow = IsPrimaryMouseButtonDown();
             bool mouseJustPressed = mouseDownNow && !wasMouseDown;
             wasMouseDown = mouseDownNow;
 
-            // Never steal focus back to Spotify while user is dragging/resizing Tempo or holding down in top bar/cutout.
+            // Never steal focus back to Spotify while user is dragging/resizing Tempo or holding down in top bar/edges.
             if (manualDragActive ||
-                IsParentInMoveSize() ||
+                parentInMoveSize ||
+                IsAnyEdgeGuardActive() ||
                 focusClock.ElapsedMilliseconds < suppressFocusUntilMs ||
                 (mouseDownNow && cursorInTopOrEdge))
             {
@@ -1193,13 +1584,12 @@ internal sealed class SpotifyHost : Form
         }
 
         // Expose Electron's native titleBarOverlay (- [] X) inside Spotify's top-right 142x64
-        // caption slot, plus a thin 4px top resize edge when unmaximized.
+        // caption slot. EdgeGuardStrip handles top/side borders invisibly with zero black top seam.
         double scale = Math.Max(1.0, dpi / 96.0);
-        int topGap = zoomed ? 0 : Math.Max(3, (int)Math.Ceiling(4.0 * scale));
         int cutW = Math.Min((int)Math.Ceiling(142.0 * scale), Math.Max(1, width / 3));
         int cutH = Math.Min((int)Math.Ceiling(64.0 * scale), Math.Max(1, height / 4));
 
-        IntPtr fullRgn = CreateRectRgn(0, topGap, width, height);
+        IntPtr fullRgn = CreateRectRgn(0, 0, width, height);
         IntPtr cutRgn = CreateRectRgn(Math.Max(0, width - cutW), 0, width, cutH);
         IntPtr resultRgn = CreateRectRgn(0, 0, 0, 0);
         CombineRgn(resultRgn, fullRgn, cutRgn, RGN_DIFF);
@@ -1233,6 +1623,7 @@ internal sealed class SpotifyHost : Form
             if (nativeController.IsAttached)
             {
                 nativeController.SyncLayout(nativeHost, dpi, force: raise);
+                UpdateEdgeGuards();
             }
         }
     }

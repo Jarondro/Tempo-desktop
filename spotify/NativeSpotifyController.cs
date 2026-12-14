@@ -568,6 +568,17 @@ internal sealed class NativeSpotifyController : IDisposable
         }
     }
 
+    public bool IsSpotifyInMoveSize()
+    {
+        if (spotifyHwnd == IntPtr.Zero || !IsWindow(spotifyHwnd)) return false;
+        uint pid;
+        uint tid = GetWindowThreadProcessId(spotifyHwnd, out pid);
+        if (tid == 0) return false;
+        var gti = new GUITHREADINFO();
+        gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        return GetGUIThreadInfo(tid, ref gti) && gti.hwndMoveSize != IntPtr.Zero;
+    }
+
     public bool CheckHealth(Control hostControl, uint dpi)
     {
         if (spotifyHwnd == IntPtr.Zero) return false;
@@ -575,6 +586,14 @@ internal sealed class NativeSpotifyController : IDisposable
         {
             spotifyHwnd = IntPtr.Zero;
             return false;
+        }
+
+        // Never allow embedded Spotify's child HWND to remain in its own modal SC_MOVE / SC_SIZE loop.
+        if (IsSpotifyInMoveSize())
+        {
+            CancelInputCapture();
+            SyncLayout(hostControl, dpi, force: true);
+            return true;
         }
 
         // Guard against Spotify re-applying top-level chrome styles after internal updates.

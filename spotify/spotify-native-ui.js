@@ -3495,7 +3495,19 @@
        Spotify's child HWND return HTCAPTION or initiate its own SC_MOVE loop. */
     .body-drag-top,
     #global-nav-bar,
-    #global-nav-bar * {
+    #global-nav-bar *,
+    .Root__top-container,
+    .Root__globalNav,
+    .Root__top-bar,
+    .main-topBar-container,
+    .main-topBar-container *,
+    [data-testid="top-bar"],
+    [data-testid="top-bar"] *,
+    header,
+    header *,
+    .HNrZFkZkSIR_hzxqysWc,
+    .HNrZFkZkSIR_hzxqysWc *,
+    .WYnZL4DVSStCuw4d66g_ {
       -webkit-app-region: no-drag !important;
       app-region: no-drag !important;
     }
@@ -7585,13 +7597,11 @@
   function isTempoNavDragTarget(target, clientX, clientY) {
     if (!(target instanceof Element)) return false;
     if (document.querySelector('#tempo-spotify-dialog[open]')) return false;
+    if (typeof clientX === 'number' && clientX >= window.innerWidth - 142) return false;
     const nav = target.closest('#global-nav-bar');
     const inTopStrip =
       Boolean(nav) ||
-      (typeof clientY === 'number' &&
-        clientY >= 0 &&
-        clientY <= 64 &&
-        (typeof clientX !== 'number' || clientX < window.innerWidth - 142));
+      (typeof clientY === 'number' && clientY >= 0 && clientY <= 64);
     if (!inTopStrip) return false;
     if (
       target.closest(
@@ -7652,6 +7662,15 @@
     true,
   );
 
+  window.addEventListener(
+    'dragstart',
+    (event) => {
+      if (navDragCandidate) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
   window.addEventListener(
     'mouseup',
     () => {
