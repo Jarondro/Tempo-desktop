@@ -193,8 +193,20 @@ export function preconnectYouTubeMusic() {
       numSockets: 4,
     });
     session.defaultSession.preconnect({
-      url: 'https://lh3.googleusercontent.com',
+      url: 'https://www.gstatic.com',
       numSockets: 4,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://www.youtube.com',
+      numSockets: 2,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://fonts.gstatic.com',
+      numSockets: 2,
+    });
+    session.defaultSession.preconnect({
+      url: 'https://lh3.googleusercontent.com',
+      numSockets: 2,
     });
     session.defaultSession.preconnect({
       url: 'https://i.ytimg.com',

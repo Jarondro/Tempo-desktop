@@ -16,11 +16,22 @@ internal sealed class SpotifyHost : Form
     private static readonly Color Background = Color.FromArgb(14, 14, 17);
     private static readonly Color Surface = Color.FromArgb(29, 29, 34);
 
+    private sealed class PrelaunchState
+    {
+        public string ResolvedExePath;
+        public string PreparedExePath;
+        public bool PrelaunchedByUs;
+    }
+
     private readonly IntPtr parent;
     private readonly int header;
     private readonly bool integratedOverlay;
     private readonly string nativeSpotifyExe;
     private readonly NativePatchOptions patchOptions;
+    private System.Threading.Tasks.Task<PrelaunchState> initialPrelaunchTask;
+    private Button topBackBtn;
+    private Button returnButton;
+    private bool recoveryIconsLoaded;
 
     private sealed class NativeHostPanel : Panel
     {
@@ -282,9 +293,30 @@ internal sealed class SpotifyHost : Form
         bool integratedOverlay = args.Length >= 8 && string.Equals(args[7], "1", StringComparison.Ordinal);
         var patchOpts = new NativePatchOptions(enhanceNative, enableAdBlock, enableHideUpgrade, adBlockSyncRev);
 
+        // Kick off isolated runtime verification + Spotify.exe launch immediately on a background
+        // thread BEFORE WinForms visual-styles/form initialization so CEF boots in parallel!
+        var prelaunchTask = System.Threading.Tasks.Task.Run(() =>
+        {
+            var resolved = NativeSpotifyController.FindSpotifyExecutable(nativeExe);
+            if (string.IsNullOrEmpty(resolved))
+                return new PrelaunchState();
+
+            var prepared = NativeSpotifyPatcher.PrepareIsolatedRuntime(resolved, patchOpts);
+            if (string.IsNullOrEmpty(prepared))
+                prepared = resolved;
+
+            bool launched = NativeSpotifyController.PrelaunchSpotifyIfNeeded(prepared);
+            return new PrelaunchState
+            {
+                ResolvedExePath = resolved,
+                PreparedExePath = prepared,
+                PrelaunchedByUs = launched,
+            };
+        });
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var window = new SpotifyHost(new IntPtr(hwnd), header, integratedOverlay, nativeExe, patchOpts))
+        using (var window = new SpotifyHost(new IntPtr(hwnd), header, integratedOverlay, nativeExe, patchOpts, prelaunchTask))
         {
             if (!window.Attach())
             {
@@ -362,13 +394,20 @@ internal sealed class SpotifyHost : Form
         base.WndProc(ref m);
     }
 
-    private SpotifyHost(IntPtr parent, int header, bool integratedOverlay, string nativeExePath, NativePatchOptions options)
+    private SpotifyHost(
+        IntPtr parent,
+        int header,
+        bool integratedOverlay,
+        string nativeExePath,
+        NativePatchOptions options,
+        System.Threading.Tasks.Task<PrelaunchState> prelaunchTask)
     {
         this.parent = parent;
         this.header = header;
         this.integratedOverlay = integratedOverlay;
-        nativeSpotifyExe = NativeSpotifyController.FindSpotifyExecutable(nativeExePath);
+        nativeSpotifyExe = nativeExePath;
         patchOptions = options ?? new NativePatchOptions(true, true, true, "0");
+        initialPrelaunchTask = prelaunchTask;
 
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -386,24 +425,22 @@ internal sealed class SpotifyHost : Form
         fallbackTopBar.Padding = new Padding(8, 5, 8, 5);
         fallbackTopBar.Visible = false;
 
-        var topBackBtn = CreateCompactBarButton("YouTube Music", () =>
+        topBackBtn = CreateCompactBarButton("YouTube Music", () =>
         {
             EmitEvent("return:ytm");
             Close();
         });
-        AttachYoutubeIcon(topBackBtn, 16);
         topBackBtn.Dock = DockStyle.Left;
         tips.SetToolTip(topBackBtn, "Zpět do YouTube Music");
         fallbackTopBar.Controls.Add(topBackBtn);
 
-        // Recovery bar shown during loading or when Spotify is missing
-        var returnButton = TextButton("YouTube Music", () =>
+        // Recovery bar shown only during fallback/error (icons decoded lazily on demand)
+        returnButton = TextButton("YouTube Music", () =>
         {
             EmitEvent("return:ytm");
             Close();
         });
         tips.SetToolTip(returnButton, "Zpět do YouTube Music");
-        AttachYoutubeIcon(returnButton, 20);
         returnButton.TextImageRelation = TextImageRelation.ImageBeforeText;
 
         retryButton = TextButton("Znovu zkusit", async () => await StartNativePlayer());
@@ -483,6 +520,14 @@ internal sealed class SpotifyHost : Form
             tips.Dispose();
             nativeController.Dispose();
         };
+    }
+
+    private void EnsureRecoveryIconsLoaded()
+    {
+        if (recoveryIconsLoaded) return;
+        recoveryIconsLoaded = true;
+        if (topBackBtn != null) AttachYoutubeIcon(topBackBtn, 16);
+        if (returnButton != null) AttachYoutubeIcon(returnButton, 20);
     }
 
     private void AttachYoutubeIcon(Button button, int size)
@@ -1197,11 +1242,39 @@ internal sealed class SpotifyHost : Form
         if (initializing || closingHost) return;
         initializing = true;
 
-        var exePath = NativeSpotifyController.FindSpotifyExecutable(nativeSpotifyExe);
+        var prelaunch = initialPrelaunchTask;
+        initialPrelaunchTask = null;
+
+        PrelaunchState prelaunchState = null;
+        if (prelaunch != null)
+        {
+            try
+            {
+                prelaunchState = await prelaunch;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Native Spotify prelaunch wait warning: " + ex.Message);
+            }
+        }
+
+        if (closingHost || IsDisposed)
+        {
+            if (prelaunchState != null && prelaunchState.PrelaunchedByUs)
+            {
+                nativeController.Shutdown();
+            }
+            return;
+        }
+
+        var exePath = prelaunchState != null && !string.IsNullOrEmpty(prelaunchState.ResolvedExePath)
+            ? prelaunchState.ResolvedExePath
+            : NativeSpotifyController.FindSpotifyExecutable(nativeSpotifyExe);
         if (string.IsNullOrEmpty(exePath))
         {
             initializing = false;
             ShowWindow(Handle, SW_HIDE);
+            EnsureRecoveryIconsLoaded();
             downloadButton.Visible = true;
             bool hasStoreVersion = NativeSpotifyController.IsMicrosoftStoreSpotifyInstalled();
             if (hasStoreVersion)
@@ -1231,17 +1304,22 @@ internal sealed class SpotifyHost : Form
 
         downloadButton.Visible = false;
         fallbackTopBar.Visible = !patchOptions.EnableEnhancements;
+        if (fallbackTopBar.Visible) EnsureRecoveryIconsLoaded();
         nativeHost.Visible = false;
-        ShowStatus("Spouštím nativní aplikaci Spotify…");
 
         try
         {
-            string launchExePath = exePath;
-            await System.Threading.Tasks.Task.Run(() =>
+            string launchExePath = prelaunchState != null ? prelaunchState.PreparedExePath : null;
+            bool alreadyPrelaunched = prelaunchState != null && prelaunchState.PrelaunchedByUs;
+            if (string.IsNullOrEmpty(launchExePath))
             {
-                launchExePath = NativeSpotifyPatcher.PrepareIsolatedRuntime(exePath, patchOptions);
-            });
-            if (string.IsNullOrEmpty(launchExePath)) launchExePath = exePath;
+                launchExePath = exePath;
+                await System.Threading.Tasks.Task.Run(() =>
+                {
+                    launchExePath = NativeSpotifyPatcher.PrepareIsolatedRuntime(exePath, patchOptions);
+                });
+                if (string.IsNullOrEmpty(launchExePath)) launchExePath = exePath;
+            }
 
             if (closingHost || IsDisposed) return;
 
@@ -1249,7 +1327,8 @@ internal sealed class SpotifyHost : Form
                 launchExePath,
                 nativeHost,
                 CurrentDpi(),
-                () => closingHost || IsDisposed);
+                () => closingHost || IsDisposed,
+                alreadyPrelaunched: alreadyPrelaunched);
 
             if (closingHost || IsDisposed) return;
 
@@ -1326,6 +1405,7 @@ internal sealed class SpotifyHost : Form
 
     private void ShowStatus(string text, string linkUrl = null)
     {
+        EnsureRecoveryIconsLoaded();
         status.Links.Clear();
         status.Text = text;
         if (!string.IsNullOrEmpty(linkUrl))

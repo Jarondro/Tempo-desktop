@@ -60,20 +60,34 @@ function normalizeWinPath(targetPath: string): string {
   }
 }
 
+let cachedTempRoots: Set<string> | null = null;
+const tempPathCache = new Map<string, boolean>();
+
+function getTempRoots(): Set<string> {
+  if (!cachedTempRoots) {
+    cachedTempRoots = new Set<string>([
+      normalizeWinPath(os.tmpdir()),
+      normalizeWinPath(app.getPath('temp')),
+      normalizeWinPath(path.join(app.getPath('appData'), '..', 'Local', 'Temp')),
+    ]);
+  }
+  return cachedTempRoots;
+}
+
 function isTemporaryPath(targetPath: string): boolean {
+  const cached = tempPathCache.get(targetPath);
+  if (cached !== undefined) return cached;
   const normalized = normalizeWinPath(targetPath);
-  const tempRoots = new Set<string>([
-    normalizeWinPath(os.tmpdir()),
-    normalizeWinPath(app.getPath('temp')),
-    normalizeWinPath(path.join(app.getPath('appData'), '..', 'Local', 'Temp')),
-  ]);
-  for (const root of tempRoots) {
+  let result = false;
+  for (const root of getTempRoots()) {
     const prefix = root.endsWith(path.sep) ? root : root + path.sep;
     if (normalized === root || normalized.startsWith(prefix)) {
-      return true;
+      result = true;
+      break;
     }
   }
-  return false;
+  tempPathCache.set(targetPath, result);
+  return result;
 }
 
 function getRelaunchExecutablePath(): string {
@@ -129,9 +143,19 @@ function ensurePersistentAppIconPath(concrete: ConcreteAppIcon): string {
   }
 }
 
-function registerWindowsAppUserModelIds() {
+function registerWindowsAppUserModelIds(fastStartupCheck = false) {
   if (process.platform !== 'win32' || is.dev() || isTesting()) return;
   if (aumidRegistrySynced) return;
+
+  const iconDir = path.join(app.getPath('userData'), 'app-icons');
+  const markerPath = path.join(iconDir, '.aumid-registry.json');
+
+  // On warm launches where AUMIDs are already registered, defer full icon stat/sync
+  // verification to registerWindowsShortcut() off the critical startup path.
+  if (fastStartupCheck && fs.existsSync(markerPath)) {
+    return;
+  }
+
   aumidRegistrySynced = true;
 
   const entries: Record<string, { displayName: string; iconUri: string }> = {};
@@ -149,8 +173,6 @@ function registerWindowsAppUserModelIds() {
     };
   }
 
-  const iconDir = path.join(app.getPath('userData'), 'app-icons');
-  const markerPath = path.join(iconDir, '.aumid-registry.json');
   const serialized = JSON.stringify(entries);
   try {
     if (
@@ -320,9 +342,9 @@ export function registerWindowsShortcut(
 export function setWindowsAppUserModelId() {
   if (process.platform !== 'win32') return;
   // Ensure per-service AUMIDs are registered under HKCU before window creation
-  // and set process AUMID once to match the initial mode.
+  // on first launch, while skipping redundant stat/sync on warm starts.
   // Never mutate process AUMID at runtime; per-window changes go through setAppDetails.
-  registerWindowsAppUserModelIds();
+  registerWindowsAppUserModelIds(true);
   const initialConcrete = resolveAppIcon();
   app.setAppUserModelId(getWindowAppId(initialConcrete));
 }
@@ -416,13 +438,8 @@ export function applyWindowIcon(
 export function refreshStartupWindowIcon(win: BrowserWindow) {
   if (process.platform !== 'win32' || win.isDestroyed()) return;
 
-  const concrete = resolveAppIcon();
-  const icon = getAppIconPath(concrete);
-  if (fs.existsSync(icon)) {
-    win.setIcon(icon);
-  }
-
-  // Re-confirm WM_SETICON once Explorer finishes mapping the initial button.
+  // Re-confirm WM_SETICON once Explorer finishes mapping the initial button
+  // (applyWindowIcon already applied the immediate icon before win.show()).
   setTimeout(() => {
     if (win.isDestroyed()) return;
     const latestIcon = getAppIconPath(resolveAppIcon());

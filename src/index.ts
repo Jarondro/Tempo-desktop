@@ -19,7 +19,6 @@ import {
   protocol,
   type BrowserWindowConstructorOptions,
 } from 'electron';
-import electronDebug from 'electron-debug';
 import is from 'electron-is';
 import unhandled from 'electron-unhandled';
 import { deepEqual } from 'fast-equals';
@@ -38,7 +37,6 @@ import {
   getAllLoadedMainPlugins,
   loadAllMainPlugins,
 } from '@/loader/main';
-import { refreshMenu } from '@/menu';
 import musicPlayerCss from '@/music-player.css?inline';
 import { defaultAuthProxyConfig } from '@/plugins/auth-proxy-adapter/config';
 import { defaultInAppMenuConfig } from '@/plugins/in-app-menu/constants';
@@ -58,18 +56,19 @@ import {
   setActiveAppMode,
   setWindowsAppUserModelId,
 } from '@/tempo-app-icon';
-import { applyMemorySwitches, setupMemoryManagement } from '@/tempo-memory';
+import {
+  applyMemorySwitches,
+  preconnectYouTubeMusic,
+  setupMemoryManagement,
+} from '@/tempo-memory';
 import { isMiniMode, setupMiniMode } from '@/tempo-mini-mode';
 import { setupTempoSettings } from '@/tempo-settings-main';
-import { initTempoSidebarSlider } from '@/tempo-sidebar-slider';
 import {
   getSpotifyBackdropUrl,
   setupSpotifyMode,
   shouldStartInSpotifyMode,
 } from '@/tempo-spotify';
 import tempoThemeCss from '@/tempo-theme.css?inline';
-import { setupAutoUpdater } from '@/tempo-updater';
-import { setUpTray } from '@/tray';
 import { LoggerPrefix } from '@/utils';
 import { isTesting } from '@/utils/testing';
 
@@ -194,10 +193,7 @@ if (config.get('options.proxy')) {
   app.commandLine.appendSwitch('proxy-server', proxyToUse);
 }
 
-// Adds debug features like hotkeys for triggering dev tools and reload
-electronDebug({
-  showDevTools: false, // Disable automatic devTools on new window
-});
+// Debug hotkeys (DevTools/reload) are loaded lazily after startup so startup stays lean.
 
 function onClosed() {
   // Dereference the window
@@ -210,12 +206,18 @@ ipcMain.handle('peard:get-main-plugin-names', async () =>
 );
 
 const initHook = (win: BrowserWindow) => {
-  const pluginStubsPromise = allPlugins();
+  // Lazily resolve plugin stubs on first config IPC/change so startup (especially Spotify mode)
+  // never eagerly imports all YTM plugin chunks before window show / loadURL.
+  let pluginStubsPromise: ReturnType<typeof allPlugins> | null = null;
+  const getPluginStubs = () => {
+    pluginStubsPromise ??= allPlugins();
+    return pluginStubsPromise;
+  };
 
   ipcMain.handle(
     'peard:get-config',
     async (_, id: string) => {
-      const allPluginStubs = await pluginStubsPromise;
+      const allPluginStubs = await getPluginStubs();
       return deepmerge(
         allPluginStubs[id]?.config ?? { enabled: false },
         config.get(`plugins.${id}`) ?? {},
@@ -223,14 +225,14 @@ const initHook = (win: BrowserWindow) => {
     },
   );
   ipcMain.handle('peard:set-config', async (_, name: string, obj: object) => {
-    const allPluginStubs = await pluginStubsPromise;
+    const allPluginStubs = await getPluginStubs();
     const stub = allPluginStubs[name];
     if (!stub) return;
     config.setPartial(`plugins.${name}`, obj, stub.config);
   });
 
   config.watch((newValue, oldValue) => {
-    pluginStubsPromise.then((allPluginStubs) => {
+    getPluginStubs().then((allPluginStubs) => {
       const newPluginConfigList = (newValue?.plugins ?? {}) as Record<
         string,
         unknown
@@ -327,19 +329,14 @@ const showNeedToRestartDialog = async (id: string) => {
   });
 };
 
+const themeInitializedWindows = new WeakSet<BrowserWindow>();
+
 function initTheme(win: BrowserWindow) {
+  if (themeInitializedWindows.has(win)) return;
+  themeInitializedWindows.add(win);
+
   injectCSS(win.webContents, musicPlayerCss);
-  const injectTempoSlider = () => {
-    if (!win.webContents.getURL().startsWith('https://music.youtube.com')) {
-      return;
-    }
-    win.webContents
-      .executeJavaScript(`(${initTempoSidebarSlider.toString()})()`)
-      .catch(() => {});
-  };
-  injectCSS(win.webContents, tempoThemeCss).then(injectTempoSlider);
-  win.webContents.on('dom-ready', injectTempoSlider);
-  win.webContents.on('did-finish-load', injectTempoSlider);
+  injectCSS(win.webContents, tempoThemeCss);
   // Load user CSS
   const themes: string[] = config.get('options.themes');
   if (Array.isArray(themes)) {
@@ -369,6 +366,7 @@ function initTheme(win: BrowserWindow) {
 
 let mainPluginsLoadedPromise: Promise<void> | null = null;
 const ensureMainPluginsLoaded = (win: BrowserWindow) => {
+  initTheme(win);
   if (!mainPluginsLoadedPromise) {
     mainPluginsLoadedPromise = loadAllMainPlugins(win).catch((err) => {
       mainPluginsLoadedPromise = null;
@@ -378,15 +376,34 @@ const ensureMainPluginsLoaded = (win: BrowserWindow) => {
   return mainPluginsLoadedPromise;
 };
 
+let i18nReadyPromise: Promise<void> = Promise.resolve();
+
 let menuInitPromise: Promise<void> | null = null;
 const ensureMenuReady = (win: BrowserWindow) => {
   if (!menuInitPromise) {
-    menuInitPromise = refreshMenu(win).catch((err) => {
-      menuInitPromise = null;
-      console.error(err);
-    });
+    menuInitPromise = i18nReadyPromise
+      .then(() => import('@/menu'))
+      .then(({ refreshMenu }) => refreshMenu(win))
+      .catch((err) => {
+        menuInitPromise = null;
+        console.error(err);
+      });
   }
   return menuInitPromise;
+};
+
+let trayRefreshFn: (() => void) | null = null;
+const ensureTrayIfEnabled = (win: BrowserWindow) => {
+  if (!config.get('options.tray')) return;
+  i18nReadyPromise
+    .then(() => import('@/tray'))
+    .then(({ setUpTray, refreshTrayIcon }) => {
+      trayRefreshFn = refreshTrayIcon;
+      if (!win.isDestroyed()) {
+        setUpTray(app, win);
+      }
+    })
+    .catch(console.error);
 };
 
 function createMainWindow(autoLoad = true) {
@@ -458,8 +475,15 @@ function createMainWindow(autoLoad = true) {
   setupMemoryManagement(win, { startingInSpotify });
   setupMiniMode(win, useInlineMenu);
   setupTempoSettings(win, () => ensureMenuReady(win));
-  setupSpotifyMode(win, useInlineMenu, () => ensureMainPluginsLoaded(win));
-  initTheme(win);
+  setupSpotifyMode(
+    win,
+    useInlineMenu,
+    () => ensureMainPluginsLoaded(win),
+    () => trayRefreshFn?.(),
+  );
+  if (!startingInSpotify) {
+    initTheme(win);
+  }
 
   if (windowPosition) {
     const { x: windowX, y: windowY } = windowPosition;
@@ -563,15 +587,6 @@ function createMainWindow(autoLoad = true) {
     showUnresponsiveDialog(win, details);
   });
 
-  if (config.get('options.appVisible')) {
-    if (windowMaximized) {
-      win.maximize();
-    }
-    win.show();
-    refreshStartupWindowIcon(win);
-    logPerf('window-shown');
-  }
-
   removeContentSecurityPolicy();
 
   if (perfEnabled) {
@@ -612,9 +627,20 @@ function createMainWindow(autoLoad = true) {
     }
   });
 
+  // Start fetching the page BEFORE maximize()/show() so network & renderer initialization
+  // overlap with Windows DWM window mapping and cold GPU process startup.
   if (autoLoad) {
     win.webContents.loadURL(urlToLoad);
     logPerf('loadURL-started');
+  }
+
+  if (config.get('options.appVisible')) {
+    if (windowMaximized) {
+      win.maximize();
+    }
+    win.show();
+    refreshStartupWindowIcon(win);
+    logPerf('window-shown');
   }
 
   return { win, urlToLoad };
@@ -732,6 +758,7 @@ app.on('activate', () => {
 
 let cachedRendererScriptPath: string | null = null;
 let cachedRendererScriptUrl: string | null = null;
+let cachedRendererScriptContent: string | null = null;
 
 function resolveRendererScript() {
   if (!cachedRendererScriptPath || !cachedRendererScriptUrl) {
@@ -744,31 +771,44 @@ function resolveRendererScript() {
     cachedRendererScriptPath = path.join(rendererPath, match[1]);
     cachedRendererScriptUrl = url.pathToFileURL(cachedRendererScriptPath).toString();
   }
-  return [
-    cachedRendererScriptUrl,
-    fs.readFileSync(cachedRendererScriptPath, 'utf-8') + ';0',
-  ] as const;
+  if (!cachedRendererScriptContent) {
+    cachedRendererScriptContent =
+      fs.readFileSync(cachedRendererScriptPath, 'utf-8') + ';0';
+  }
+  return [cachedRendererScriptUrl, cachedRendererScriptContent] as const;
+}
+
+function prewarmRendererScript() {
+  if (cachedRendererScriptContent || (is.dev() && process.env.ELECTRON_RENDERER_URL)) {
+    return;
+  }
+  const rendererPath = path.join(__dirname, '..', 'renderer');
+  fs.promises
+    .readFile(path.join(rendererPath, 'index.html'), 'utf-8')
+    .then((html) => {
+      const match = html.match(/<script[^>]+src=["']([^"']+)["']/i);
+      if (!match?.[1]) return;
+      const scriptPath = path.join(rendererPath, match[1]);
+      cachedRendererScriptPath = scriptPath;
+      cachedRendererScriptUrl = url.pathToFileURL(scriptPath).toString();
+      return fs.promises.readFile(scriptPath, 'utf-8').then((src) => {
+        cachedRendererScriptContent ??= src + ';0';
+      });
+    })
+    .catch(() => {});
 }
 
 app.whenReady().then(async () => {
   logPerf('app-ready');
-  setActiveAppMode(shouldStartInSpotifyMode() ? 'spotify' : 'youtube-music');
+  const startingInSpotify = shouldStartInSpotifyMode();
+  setActiveAppMode(startingInSpotify ? 'spotify' : 'youtube-music');
   setWindowsAppUserModelId();
 
-  // Warm DNS + TCP + TLS sockets to YouTube Music immediately before window creation.
-  if (!shouldStartInSpotifyMode()) {
-    session.defaultSession.preconnect({
-      url: 'https://music.\u0079\u006f\u0075\u0074\u0075\u0062\u0065.com',
-      numSockets: 4,
-    });
-    session.defaultSession.preconnect({
-      url: 'https://www.\u0079\u006f\u0075\u0074\u0075\u0062\u0065.com',
-      numSockets: 2,
-    });
-    session.defaultSession.preconnect({
-      url: 'https://lh3.googleusercontent.com',
-      numSockets: 2,
-    });
+  // Warm DNS + TCP + TLS sockets to YouTube Music & gstatic immediately before window creation,
+  // and asynchronously pre-read the renderer bundle into RAM while Chromium fetches the page.
+  if (!startingInSpotify) {
+    preconnectYouTubeMusic();
+    prewarmRendererScript();
   }
 
   const configuredLanguage = config.get('options.language');
@@ -782,6 +822,7 @@ app.whenReady().then(async () => {
     await setLanguage(activeLanguage);
     console.log(LoggerPrefix, t('main.console.i18n.loaded'));
   });
+  i18nReadyPromise = i18nReady;
 
   if (config.get('options.autoResetAppCache')) {
     // Clear cache after 20s
@@ -833,29 +874,57 @@ app.whenReady().then(async () => {
     }
   });
 
-  const { win, urlToLoad } = createMainWindow(false);
+  // Only block loadURL on main plugins when network-level WithBlocklists adblocker is explicitly
+  // enabled (default is InPlayer, which attaches in preload). Otherwise start fetching the URL
+  // inside createMainWindow() BEFORE show() so network + renderer overlap with DWM show!
+  const storedDoNotTrack = config.get('plugins.do-not-track') as
+    | { enabled?: boolean; blocker?: string }
+    | undefined;
+  const needsBlockingAdblockBeforeLoad =
+    !startingInSpotify &&
+    storedDoNotTrack?.enabled !== false &&
+    storedDoNotTrack?.blocker === 'With blocklists';
+
+  const { win, urlToLoad } = createMainWindow(!needsBlockingAdblockBeforeLoad);
   mainWindow = win;
   setupProtocolHandler(mainWindow);
 
-  // Load i18n, and only initialize YouTube Music main plugins immediately when
-  // starting in YouTube Music mode (in Spotify mode they load on-demand if the
-  // user switches back, saving Electron main-process RAM).
-  await i18nReady;
-  if (!shouldStartInSpotifyMode()) {
+  if (needsBlockingAdblockBeforeLoad) {
+    await i18nReady;
     await ensureMainPluginsLoaded(mainWindow);
-  }
-  if (!mainWindow.isDestroyed()) {
-    mainWindow.webContents.loadURL(urlToLoad);
-    logPerf('loadURL-started');
-    setUpTray(app, mainWindow);
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.loadURL(urlToLoad);
+      logPerf('loadURL-started');
+    }
+  } else {
+    i18nReady
+      .then(() => {
+        if (!startingInSpotify && mainWindow && !mainWindow.isDestroyed()) {
+          return ensureMainPluginsLoaded(mainWindow);
+        }
+        return undefined;
+      })
+      .catch(console.error);
   }
 
-  // Defer non-critical menu/shortcut/login-item work off the critical startup path.
+  if (!mainWindow.isDestroyed()) {
+    ensureTrayIfEnabled(mainWindow);
+  }
+
+  // Defer non-critical menu/debug/shortcut/login-item/updater work off the critical startup path.
   setTimeout(() => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       ensureMenuReady(mainWindow);
     }
-  }, 150);
+  }, 450);
+
+  setTimeout(() => {
+    import('electron-debug')
+      .then(({ default: electronDebug }) => {
+        electronDebug({ showDevTools: false });
+      })
+      .catch(() => {});
+  }, 600);
 
   setTimeout(() => {
     registerWindowsShortcut();
@@ -865,7 +934,13 @@ app.whenReady().then(async () => {
       });
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
-      setupAutoUpdater(mainWindow);
+      import('@/tempo-updater')
+        .then(({ setupAutoUpdater }) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            setupAutoUpdater(mainWindow);
+          }
+        })
+        .catch(console.error);
     }
   }, 1500);
 
@@ -978,7 +1053,7 @@ function removeContentSecurityPolicy(
     details.responseHeaders ??= {};
 
     // prettier-ignore
-    if (URL.parse(details.url)?.protocol === 'https:') {
+    if (details.url.startsWith('https://')) {
       // Remove the content security policy
       delete details.responseHeaders['content-security-policy-report-only'];
       delete details.responseHeaders['Content-Security-Policy-Report-Only'];

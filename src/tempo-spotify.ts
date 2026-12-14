@@ -8,7 +8,6 @@ import { app, dialog, shell, type BrowserWindow } from 'electron';
 import * as config from '@/config';
 import { syncWindowIconForMode } from '@/tempo-app-icon';
 import { preconnectYouTubeMusic, reclaimAppMemory } from '@/tempo-memory';
-import { refreshTrayIcon } from '@/tray';
 
 const SPOTIFY_DOWNLOAD_URL = 'https://www.spotify.com/cz/download/windows/';
 
@@ -227,18 +226,23 @@ export function setupSpotifyMode(
   win: BrowserWindow,
   useInlineMenu: boolean,
   onEnsureYtmReady?: () => Promise<void>,
+  onRefreshTrayIcon?: () => void,
 ) {
   if (!isSpotifyModeSupported()) return;
 
   const hostDir = path.join(getAssetsDir(), 'spotify-host');
-  let icon: string;
-  try {
-    icon =
-      'data:image/png;base64,' +
-      readFileSync(path.join(hostDir, 'spotify.png')).toString('base64');
-  } catch {
-    return;
-  }
+  let cachedIcon: string | null | undefined;
+  const getSpotifyIconDataUrl = (): string | null => {
+    if (cachedIcon !== undefined) return cachedIcon;
+    try {
+      cachedIcon =
+        'data:image/png;base64,' +
+        readFileSync(path.join(hostDir, 'spotify.png')).toString('base64');
+    } catch {
+      cachedIcon = null;
+    }
+    return cachedIcon;
+  };
 
   const contents = win.webContents;
   const musicOrigin = 'https://music.youtube.com';
@@ -371,7 +375,7 @@ export function setupSpotifyMode(
     if (spotify) syncSpotifyWindow();
   });
 
-  contents.on('did-finish-load', () => {
+  contents.on('dom-ready', () => {
     const currentUrl = contents.getURL();
     if (isMusic(currentUrl)) {
       lastMusicUrl = currentUrl;
@@ -379,16 +383,18 @@ export function setupSpotifyMode(
         .insertCSS(spotifyBackdrop, { cssOrigin: 'user' })
         .then(() => showSpotifyBackdrop(Boolean(spotify)))
         .catch(console.error);
-      contents
-        .executeJavaScript(
-          `(${installSpotifyButtons.toString()})(${JSON.stringify(icon)})`,
-        )
-        .catch(console.error);
+      const icon = getSpotifyIconDataUrl();
+      if (icon) {
+        contents
+          .executeJavaScript(
+            `(${installSpotifyButtons.toString()})(${JSON.stringify(icon)})`,
+          )
+          .catch(console.error);
+      }
       if (spotify) {
         pauseYouTubeVideo();
       }
     } else if (inSpotifyMode && isBackdrop(currentUrl)) {
-      applyTitleBarOverlayForMode('spotify');
       broadcastState();
       reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: false });
       setTimeout(() => {
@@ -417,7 +423,7 @@ export function setupSpotifyMode(
     if (isClosing || win.isDestroyed() || contents.isDestroyed()) return;
     config.set('options.lastMode', 'youtube-music');
     syncWindowIconForMode(win, 'youtube-music');
-    refreshTrayIcon();
+    onRefreshTrayIcon?.();
     applyTitleBarOverlayForMode('youtube-music');
     if (!config.get('options.customWindowTitle')) {
       win.setTitle('YouTube Music');
@@ -455,7 +461,7 @@ export function setupSpotifyMode(
     }
   };
 
-  const startSpotify = () => {
+  const startSpotify = (isInitialStartup = false) => {
     if (spotify || win.isDestroyed() || contents.isDestroyed()) return;
 
     const currentUrl = contents.getURL();
@@ -466,10 +472,14 @@ export function setupSpotifyMode(
     const nativeExe = findNativeSpotifyPath();
     inSpotifyMode = true;
 
-    config.set('options.lastMode', 'spotify');
-    syncWindowIconForMode(win, 'spotify');
-    refreshTrayIcon();
-    applyTitleBarOverlayForMode('spotify');
+    if (!isInitialStartup) {
+      if (config.get('options.lastMode') !== 'spotify') {
+        config.set('options.lastMode', 'spotify');
+      }
+      syncWindowIconForMode(win, 'spotify');
+      onRefreshTrayIcon?.();
+      applyTitleBarOverlayForMode('spotify');
+    }
     if (!config.get('options.customWindowTitle')) {
       win.setTitle('Tempo Desktop · Spotify');
     }
@@ -649,6 +659,6 @@ export function setupSpotifyMode(
   });
 
   if (shouldStartInSpotifyMode()) {
-    startSpotify();
+    startSpotify(true);
   }
 }

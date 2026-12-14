@@ -93,10 +93,11 @@ if (!isBackdropPage) {
     }
   }).observe(document, { subtree: true, childList: true });
 
-  loadI18n().then(async () => {
-    await setLanguage(resolveLanguage(config.get('options.language')));
-    await loadAllPreloadPlugins();
-  });
+  // Activate preload plugins (e.g. in-player adblocker) immediately in parallel with i18n.
+  loadAllPreloadPlugins().catch(console.error);
+  loadI18n()
+    .then(() => setLanguage(resolveLanguage(config.get('options.language'))))
+    .catch(console.error);
 
   ipcRenderer.on('plugin:unload', async (_, id: string) => {
     await forceUnloadPreloadPlugin(id);

@@ -320,11 +320,48 @@ internal sealed class NativeSpotifyController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Pre-launches the prepared isolated Spotify.exe right at SpotifyHost startup
+    /// in parallel with WinForms initialization and window attachment.
+    /// Returns true if this call spawned a new Spotify process.
+    /// </summary>
+    public static bool PrelaunchSpotifyIfNeeded(string executablePath)
+    {
+        if (string.IsNullOrEmpty(executablePath) || !File.Exists(executablePath))
+            return false;
+
+        StopConflictingSpotifyInstances(executablePath);
+
+        var existing = Process.GetProcessesByName("Spotify");
+        int count = existing.Length;
+        foreach (var p in existing) p.Dispose();
+        if (count > 0) return false;
+
+        try
+        {
+            string cacheDir = NativeSpotifyPatcher.GetIsolatedCacheDirectory();
+            string launchArgs = "--cache-path=\"" + cacheDir + "\" " + SpotifyMemoryArgs;
+            Process.Start(new ProcessStartInfo(executablePath)
+            {
+                Arguments = launchArgs,
+                UseShellExecute = false,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Native Spotify prelaunch failed: " + ex.Message);
+            return false;
+        }
+    }
+
     public async Task<bool> StartAndAttachAsync(
         string executablePath,
         Control hostControl,
         uint initialDpi,
-        Func<bool> isCancelled)
+        Func<bool> isCancelled,
+        bool alreadyPrelaunched = false)
     {
         if (string.IsNullOrEmpty(executablePath) || !File.Exists(executablePath))
             return false;
@@ -332,27 +369,37 @@ internal sealed class NativeSpotifyController : IDisposable
         Interlocked.Exchange(ref shutdownDone, 0);
         hostHandle = hostControl.Handle;
 
-        StopConflictingSpotifyInstances(executablePath);
+        if (!alreadyPrelaunched)
+        {
+            StopConflictingSpotifyInstances(executablePath);
+        }
 
         IntPtr hwnd = FindMainSpotifyWindow(requireVisible: true);
         if (hwnd == IntPtr.Zero)
         {
-            try
+            if (alreadyPrelaunched)
             {
-                string cacheDir = NativeSpotifyPatcher.GetIsolatedCacheDirectory();
-                string launchArgs = "--cache-path=\"" + cacheDir + "\" " + SpotifyMemoryArgs;
-                Process.Start(new ProcessStartInfo(executablePath)
-                {
-                    Arguments = launchArgs,
-                    UseShellExecute = false,
-                    WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
-                });
                 startedByUs = true;
             }
-            catch (Exception ex)
+            else
             {
-                Console.Error.WriteLine("Native Spotify launch failed: " + ex.Message);
-                return false;
+                try
+                {
+                    string cacheDir = NativeSpotifyPatcher.GetIsolatedCacheDirectory();
+                    string launchArgs = "--cache-path=\"" + cacheDir + "\" " + SpotifyMemoryArgs;
+                    Process.Start(new ProcessStartInfo(executablePath)
+                    {
+                        Arguments = launchArgs,
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
+                    });
+                    startedByUs = true;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("Native Spotify launch failed: " + ex.Message);
+                    return false;
+                }
             }
 
             var sw = Stopwatch.StartNew();
@@ -361,7 +408,7 @@ internal sealed class NativeSpotifyController : IDisposable
                 if (isCancelled()) return false;
                 hwnd = FindMainSpotifyWindow(requireVisible: true);
                 if (hwnd != IntPtr.Zero) break;
-                await Task.Delay(15);
+                await Task.Delay(5);
             }
 
             if (hwnd == IntPtr.Zero && !isCancelled())

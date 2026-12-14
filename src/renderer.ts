@@ -749,16 +749,26 @@ const preload = async () => {
   }
   initTempoSidebarSlider();
   if (location.origin === 'https://music.youtube.com') {
+    // Mount first-paint critical modules immediately; defer interactive secondary UI
+    // to the next idle slice so YouTube Music paints Home cards faster.
     mountTempoDynamicAccent();
-    mountTempoSettings();
     mountTempoPlayerBar();
-    mountTempoAvToggle();
-    mountTempoAudioQuality();
-    mountTempoMiniModeUi();
-    mountTempoPlayerTabs();
-    mountTempoPlayerTransition();
-    mountTempoQueueReorder();
     mountTempoSongClick();
+
+    const mountDeferredUi = () => {
+      mountTempoSettings();
+      mountTempoAvToggle();
+      mountTempoAudioQuality();
+      mountTempoMiniModeUi();
+      mountTempoPlayerTabs();
+      mountTempoPlayerTransition();
+      mountTempoQueueReorder();
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(mountDeferredUi, { timeout: 220 });
+    } else {
+      window.setTimeout(mountDeferredUi, 90);
+    }
   }
 };
 

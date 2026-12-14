@@ -60,7 +60,9 @@ export const injectCSSAsFile = async (
 };
 
 const setupCssInjection = (webContents: Electron.WebContents) => {
-  webContents.on('did-finish-load', () => {
+  // Inject queued CSS on dom-ready (instead of waiting for did-finish-load)
+  // so YouTube Music paints styled immediately without a late full-document recalc.
+  webContents.on('dom-ready', () => {
     const currentUrl = webContents.getURL();
     if (
       currentUrl.startsWith('file:') &&
