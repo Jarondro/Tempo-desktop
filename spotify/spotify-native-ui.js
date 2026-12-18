@@ -4680,17 +4680,13 @@
 
     html:not([data-tempo-anim="off"]) main:not([data-tempo-page-phase="b"]) :is(
       [data-testid="playlist-tracklist"],
-      [data-testid="track-list"],
-      [data-testid="artist-page"] [data-testid="grid-container"],
-      [data-testid="album-page"] [data-testid="grid-container"]
+      [data-testid="track-list"]
     ) {
       animation: tempo-sp-body-in-a 360ms cubic-bezier(0.16, 1, 0.3, 1) 85ms backwards;
     }
     html:not([data-tempo-anim="off"]) main[data-tempo-page-phase="b"] :is(
       [data-testid="playlist-tracklist"],
-      [data-testid="track-list"],
-      [data-testid="artist-page"] [data-testid="grid-container"],
-      [data-testid="album-page"] [data-testid="grid-container"]
+      [data-testid="track-list"]
     ) {
       animation: tempo-sp-body-in-b 360ms cubic-bezier(0.16, 1, 0.3, 1) 85ms backwards;
     }
@@ -4795,52 +4791,29 @@
       transform: scale(1.045);
     }
 
-    /* Disable Spotify's off-screen content-visibility skipping so fast scrolling
-       never pops shelves/covers in late or shifts heights (212px -> 304px) mid-scroll */
-    :root,
-    main {
+    /* Scope shelf content-visibility override ONLY to Home shelves so fast Home scrolling
+       avoids late shelf pop-in WITHOUT breaking Spotify's artist/entity header compositing
+       or overflowing 4K GPU tile memory on tall artist/album pages. */
+    main section[data-testid="home-page"] {
       --carousel-shelf-content-visibility: visible !important;
     }
 
-    html:not([data-tempo-anim="off"]) main section,
-    html:not([data-tempo-anim="off"]) main section > div,
-    html:not([data-tempo-anim="off"]) main [data-testid="grid-container"],
-    html:not([data-tempo-anim="off"]) main [data-testid="grid-container"] > div,
-    html:not([data-tempo-anim="off"]) main [data-encore-id="card"],
-    html:not([data-tempo-anim="off"]) main [data-encore-id="card"] div,
-    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] div,
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id [data-encore-id="listRow"] div {
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] section[data-testid="component-shelf"] {
       content-visibility: visible !important;
     }
 
-    /* Eliminate Spotify's 250ms opacity:0 fade-in delay on cover art during fast scrolling
-       (and drop wasted will-change:opacity across 100+ thumbnails) */
+    /* Eliminate Spotify's 250ms opacity:0 fade-in delay on shelf/track cover art during fast scrolling
+       without touching Spotify's native artist hero banner or compositor layer hints. */
     html:not([data-tempo-anim="off"]) main img[data-testid="card-image"],
-    html:not([data-tempo-anim="off"]) main img[data-testid="entity-image"],
     html:not([data-tempo-anim="off"]) main img[data-testid="shortcut-image"],
-    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] img,
-    html:not([data-tempo-anim="off"]) #Desktop_LeftSidebar_Id img[data-testid="entity-image"],
-    html:not([data-tempo-anim="off"]) #Desktop_PanelContainer_Id img[data-testid="entity-image"] {
+    html:not([data-tempo-anim="off"]) main [data-testid="tracklist-row"] img {
       opacity: 1 !important;
       animation: none !important;
-      will-change: auto !important;
     }
 
-    /* Release Spotify's 400+ permanently promoted idle will-change GPU layers
-       (buttons & cards still promote seamlessly on hover/transform transitions) */
-    main [data-testid="play-button"],
-    main [data-testid="more-button"],
-    main [data-testid="add-button"],
-    main [data-testid="big-card-toggle-preview-button"],
-    main [data-testid="carousel-scroller"],
-    main [data-encore-id="card"] div {
-      will-change: auto !important;
-    }
-
-    /* Isolate style recalcs inside artist sections, browse shelves, and shortcut tiles
-       (use contain: style only — avoid contain: layout so virtualizer offsetParent stays native) */
-    html:not([data-tempo-anim="off"]) main section[data-testid="component-shelf"],
-    html:not([data-tempo-anim="off"]) main [data-testid="artist-page"] section,
+    /* Isolate style recalcs inside Home shelves and shortcut tiles
+       (never override contain/content-visibility/will-change on artist page sections or carousels) */
+    html:not([data-tempo-anim="off"]) main section[data-testid="home-page"] section[data-testid="component-shelf"],
     html:not([data-tempo-anim="off"]) main [data-testid="shortcut-card"] {
       contain: style;
     }

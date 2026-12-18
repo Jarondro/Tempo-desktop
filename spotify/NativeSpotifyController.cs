@@ -108,8 +108,6 @@ internal sealed class NativeSpotifyController : IDisposable
         "--disable-webgl --disable-webgl2 " +
         "--enable-smooth-scrolling " +
         "--disk-cache-size=83886080 --media-cache-size=25165824 " +
-        "--num-raster-threads=2 " +
-        "--force-gpu-mem-available-mb=192 " +
         "--no-pings " +
         "--js-flags=\"--max-old-space-size=256 --expose-gc\"";
 

@@ -31,7 +31,6 @@ export function applyMemorySwitches(disabledFeatures: string[]) {
   // and V8 bytecode stay warm on disk while keeping idle RAM lean.
   app.commandLine.appendSwitch('disk-cache-size', String(96 * 1024 * 1024));
   app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
-  app.commandLine.appendSwitch('force-gpu-mem-available-mb', '192');
 
   // Keep V8 old-space compact enough to avoid startup/idle heap bloat while
   // still leaving generous headroom for YouTube Music without GC pauses.
