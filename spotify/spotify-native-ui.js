@@ -7597,6 +7597,100 @@
     } catch {}
   }
 
+  /* =========================================================================
+     Safe In-Tempo Spotify Updater Intercept (Prevents Broken Installer / Error 24)
+     ========================================================================= */
+  let updateRequestInFlight = false;
+
+  function isSpotifyUpdateApplyButton(btn) {
+    if (!(btn instanceof HTMLElement)) return false;
+    if (btn.id === 'tempo-youtube-music' || btn.id === 'tempo-spotify-settings') return false;
+    const inNav = Boolean(btn.closest('#global-nav-bar'));
+    const inDialog = Boolean(btn.closest('[role="dialog"], dialog:not(#tempo-spotify-dialog)'));
+    if (!inNav && !inDialog) return false;
+
+    const ariaLabel = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+    const testId = (btn.getAttribute('data-testid') || '').trim().toLowerCase();
+    if (
+      ariaLabel.includes('close') ||
+      ariaLabel.includes('zavř') ||
+      ariaLabel.includes('dismiss') ||
+      testId.includes('close')
+    ) {
+      return false;
+    }
+
+    const label = (ariaLabel || btn.textContent || '').trim().toLowerCase();
+    const strongUpdateLabel =
+      label.includes('aktualizovat spotify') ||
+      label.includes('update spotify') ||
+      label.includes('relaunch to update') ||
+      label.includes('restartovat a aktualizovat') ||
+      label.includes('install update');
+    const dialogActionLabel =
+      strongUpdateLabel ||
+      label.includes('restartovat') ||
+      label.includes('relaunch') ||
+      label.includes('aktualizovat');
+
+    if (inNav && (btn.classList.contains('riCDTx8wwIkR8ilEuxOA') || strongUpdateLabel)) {
+      return true;
+    }
+
+    try {
+      const pk = Object.keys(btn).find((k) => k.startsWith('__reactProps'));
+      const btnOnClick = pk && btn[pk] && typeof btn[pk].onClick === 'function' ? btn[pk].onClick : null;
+      const fk = Object.keys(btn).find((k) => k.startsWith('__reactFiber'));
+      let f = fk ? btn[fk] : null;
+      for (let depth = 0; depth < 14 && f; depth++, f = f.return) {
+        const props = f.memoizedProps;
+        if (!props || typeof props !== 'object') continue;
+        const applyFn =
+          props.availability &&
+          typeof props.availability === 'object' &&
+          typeof props.availability.onApplyUpdate === 'function'
+            ? props.availability.onApplyUpdate
+            : typeof props.onApplyUpdate === 'function'
+              ? props.onApplyUpdate
+              : null;
+        if (!applyFn) continue;
+        if (inNav) return true;
+        if (inDialog && ((btnOnClick && btnOnClick === applyFn) || dialogActionLabel)) {
+          return true;
+        }
+      }
+    } catch {}
+
+    return inDialog && strongUpdateLabel;
+  }
+
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (event.button !== 0) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const btn = target && target.closest('button, a, [role="button"]');
+      if (!btn || !isSpotifyUpdateApplyButton(btn)) return;
+
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      if (updateRequestInFlight) return;
+      updateRequestInFlight = true;
+      try {
+        btn.setAttribute('disabled', 'true');
+        btn.style.opacity = '0.72';
+        btn.style.pointerEvents = 'none';
+      } catch {}
+
+      signalTempoWindowHost('update');
+      window.setTimeout(() => {
+        updateRequestInFlight = false;
+      }, 8000);
+    },
+    true,
+  );
+
   document.addEventListener(
     'mousedown',
     (event) => {

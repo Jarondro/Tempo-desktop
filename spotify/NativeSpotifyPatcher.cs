@@ -209,8 +209,8 @@ internal static class NativeSpotifyPatcher
             Directory.CreateDirectory(cacheDir);
 
             // Prevent Tempo's isolated runtime from ever auto-launching Spotify Installer
-            // (which would otherwise fail with Error 24 inside Tempo's private runtime folder).
-            // The user's real installed Spotify updates normally via %LOCALAPPDATA%\Spotify\Update.
+            // on startup (which would otherwise fail with Error 24 inside Tempo's private runtime).
+            // In-session updates triggered by the user are handled cleanly by SpotifyHost.
             var privateUpdateDir = Path.Combine(cacheDir, "Update");
             if (Directory.Exists(privateUpdateDir))
             {
@@ -218,6 +218,61 @@ internal static class NativeSpotifyPatcher
             }
         }
         catch { }
+    }
+
+    public static string FindPendingUpdateInstaller()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidateDirs = new[]
+        {
+            Path.Combine(GetIsolatedCacheDirectory(), "Update"),
+            string.IsNullOrEmpty(localAppData) ? null : Path.Combine(localAppData, "Spotify", "Update"),
+        };
+
+        string bestPath = null;
+        DateTime bestTime = DateTime.MinValue;
+
+        foreach (var dir in candidateDirs)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+            try
+            {
+                var files = Directory.GetFiles(dir, "spotify_installer-*.exe");
+                foreach (var file in files)
+                {
+                    try
+                    {
+                        var info = new FileInfo(file);
+                        // Require a complete offline installer payload (> 5 MB)
+                        if (!info.Exists || info.Length < 5L * 1024L * 1024L) continue;
+                        if (info.LastWriteTimeUtc > bestTime)
+                        {
+                            bestTime = info.LastWriteTimeUtc;
+                            bestPath = info.FullName;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        return bestPath;
+    }
+
+    public static void ClearPendingUpdateCaches()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var dirs = new[]
+        {
+            Path.Combine(GetIsolatedCacheDirectory(), "Update"),
+            string.IsNullOrEmpty(localAppData) ? null : Path.Combine(localAppData, "Spotify", "Update"),
+        };
+        foreach (var dir in dirs)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     public static void EnsureInstalledSpotifyClean(string installedSpotifyExePath)

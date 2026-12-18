@@ -351,6 +351,7 @@ internal sealed class SpotifyHost : Form
     private Button downloadButton;
     private bool initialized;
     private bool initializing;
+    private bool updatingSpotify;
     private bool closingHost;
     private bool wasVisible;
     private bool wasForeground;
@@ -771,7 +772,7 @@ internal sealed class SpotifyHost : Form
         {
             ShowWindow(Handle, SW_HIDE);
             FitParent();
-            if (integratedOverlay && header == 0) StartDragBridge();
+            StartDragBridge();
             if (parent != IntPtr.Zero) follow.Start();
             await StartNativePlayer();
         };
@@ -1105,6 +1106,15 @@ internal sealed class SpotifyHost : Form
                                 }
                                 catch { }
                             }
+                            else if (req.StartsWith("POST /update", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    if (!closingHost && !IsDisposed && IsHandleCreated)
+                                        BeginInvoke(new Action(HandleSpotifyUpdate));
+                                }
+                                catch { }
+                            }
                         }
                     }
                     stream.Write(okBytes, 0, okBytes.Length);
@@ -1373,7 +1383,7 @@ internal sealed class SpotifyHost : Form
 
     private void HandleCaptionDrag()
     {
-        if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
+        if (closingHost || IsDisposed || !initialized || updatingSpotify || !integratedOverlay || header != 0) return;
         if (parent == IntPtr.Zero || !IsWindow(parent)) return;
         if (!IsPrimaryMouseButtonDown()) return;
 
@@ -1412,7 +1422,7 @@ internal sealed class SpotifyHost : Form
 
     private void HandleCaptionDoubleClick()
     {
-        if (closingHost || IsDisposed || !initialized || !integratedOverlay || header != 0) return;
+        if (closingHost || IsDisposed || !initialized || updatingSpotify || !integratedOverlay || header != 0) return;
         if (parent == IntPtr.Zero || !IsWindow(parent)) return;
 
         PointStruct pt;
@@ -1427,10 +1437,149 @@ internal sealed class SpotifyHost : Form
         PostMessage(parent, WM_SYSCOMMAND, cmd, IntPtr.Zero);
     }
 
+    private static bool IsAnySpotifyInstallerRunning()
+    {
+        foreach (var proc in Process.GetProcesses())
+        {
+            try
+            {
+                var name = proc.ProcessName;
+                if (name.StartsWith("spotify_installer", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "SpotifySetup", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "SpotifyMigrator", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!proc.HasExited) return true;
+                }
+            }
+            catch { }
+            finally { proc.Dispose(); }
+        }
+        return false;
+    }
+
+    private static void CloseStraySpotifyProcesses(int waitMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < waitMs)
+        {
+            var procs = Process.GetProcessesByName("Spotify");
+            int count = procs.Length;
+            foreach (var p in procs)
+            {
+                try { if (!p.HasExited) p.Kill(); }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            if (count == 0) return;
+            Thread.Sleep(50);
+        }
+    }
+
+    private async void HandleSpotifyUpdate()
+    {
+        if (closingHost || IsDisposed || updatingSpotify || initializing) return;
+
+        string pendingInstaller = NativeSpotifyPatcher.FindPendingUpdateInstaller();
+        if (string.IsNullOrEmpty(pendingInstaller) || !File.Exists(pendingInstaller))
+        {
+            // No cached offline installer found — open official download page so the user can update safely.
+            OpenExternal(SpotifyDownloadUrl);
+            return;
+        }
+
+        updatingSpotify = true;
+        initialized = false;
+        StopManualParentDrag(snapIfAtTop: false);
+        focusRetryTicks = 0;
+
+        topEdgeGuard.Visible = false;
+        leftEdgeGuard.Visible = false;
+        rightEdgeGuard.Visible = false;
+        bottomEdgeGuard.Visible = false;
+        nativeHost.Visible = false;
+        ShowWindow(Handle, SW_HIDE);
+        EmitEvent("native:updating");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "tempo-spotify-updater-" + Guid.NewGuid().ToString("N"));
+        string stagedInstaller = Path.Combine(tempDir, Path.GetFileName(pendingInstaller));
+        string logFile = Path.Combine(tempDir, "installer.log");
+        string installedExe = NativeSpotifyController.FindSpotifyExecutable(nativeSpotifyExe);
+        string installedDir = !string.IsNullOrEmpty(installedExe) ? Path.GetDirectoryName(installedExe) : null;
+
+        try
+        {
+            await System.Threading.Tasks.Task.Run(() =>
+            {
+                Directory.CreateDirectory(tempDir);
+                File.Copy(pendingInstaller, stagedInstaller, overwrite: true);
+
+                // Cleanly close embedded Spotify and ensure zero Spotify.exe processes hold locks
+                // so the official installer never hits Error 24 or "Spotify is running." prompts.
+                nativeController.Shutdown();
+                CloseStraySpotifyProcesses(2500);
+
+                // Clear cached Update folders before installing so Spotify won't re-show the stale banner.
+                NativeSpotifyPatcher.ClearPendingUpdateCaches();
+
+                var psi = new ProcessStartInfo(stagedInstaller)
+                {
+                    Arguments = "/silent /skip-app-launch /log-file=\"" + logFile + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = tempDir,
+                };
+
+                using (var instProc = Process.Start(psi))
+                {
+                    if (instProc != null)
+                    {
+                        instProc.WaitForExit(120000);
+                    }
+                }
+
+                // Wait for any detached child installer / Spotify_new.exe swap to settle.
+                var settleSw = Stopwatch.StartNew();
+                while (settleSw.ElapsedMilliseconds < 25000)
+                {
+                    bool childRunning = IsAnySpotifyInstallerRunning();
+                    bool swapPending = !string.IsNullOrEmpty(installedDir) &&
+                        File.Exists(Path.Combine(installedDir, "Spotify_new.exe"));
+                    if (!childRunning && !swapPending) break;
+                    Thread.Sleep(200);
+                }
+
+                // If the installer launched standalone Spotify despite /skip-app-launch, close it cleanly
+                // so Tempo Desktop embeds the freshly updated runtime seamlessly.
+                Thread.Sleep(450);
+                CloseStraySpotifyProcesses(2000);
+                NativeSpotifyPatcher.ClearPendingUpdateCaches();
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("Spotify in-app update error: " + ex.Message);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+            catch { }
+            updatingSpotify = false;
+        }
+
+        if (closingHost || IsDisposed) return;
+
+        // Re-sync isolated runtime from the freshly updated %APPDATA%\Spotify and re-embed cleanly.
+        await StartNativePlayer();
+    }
+
     private void UpdateActivation(bool restoreFocus = false)
     {
         if (closingHost || IsDisposed) return;
         if (!IsWindow(parent)) { Close(); return; }
+        if (updatingSpotify) return;
 
         var visible = IsWindowVisible(parent) && !IsIconic(parent);
         var restored = visible && !wasVisible;

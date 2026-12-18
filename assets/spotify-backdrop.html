@@ -302,6 +302,7 @@
 
       const controls = window.tempoSpotifyControls;
       const loadingEl = document.getElementById('tempo-loading');
+      const loadingTextEl = loadingEl && loadingEl.querySelector('.tempo-loading-text');
       const cardEl = document.getElementById('tempo-card');
       const titleEl = document.getElementById('card-title');
       const descEl = document.getElementById('card-desc');
@@ -324,9 +325,16 @@
           return;
         }
 
-        if (status === 'loading') {
+        if (status === 'loading' || status === 'updating') {
           loadingEl.dataset.active = 'true';
           cardEl.dataset.active = 'false';
+          if (loadingTextEl) {
+            loadingTextEl.textContent =
+              status === 'updating'
+                ? 'Aktualizuji Spotify… (po dokončení se automaticky znovu otevře)'
+                : 'Spouštím Spotify…';
+          }
+          loadingYtmBtn.hidden = status === 'updating';
           return;
         }
 

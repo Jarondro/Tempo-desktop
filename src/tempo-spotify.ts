@@ -13,7 +13,7 @@ const SPOTIFY_DOWNLOAD_URL = 'https://www.spotify.com/cz/download/windows/';
 
 export interface SpotifyUiState {
   nativeAvailable: boolean;
-  status: 'loading' | 'ready' | 'missing' | 'store' | 'error';
+  status: 'loading' | 'updating' | 'ready' | 'missing' | 'store' | 'error';
 }
 
 const spotifyBackdrop = `
@@ -544,6 +544,8 @@ export function setupSpotifyMode(
         if (line === 'native:ready') {
           updateState({ nativeAvailable: true, status: 'ready' });
           schedulePostReadyElectronTrim();
+        } else if (line === 'native:updating') {
+          updateState({ nativeAvailable: true, status: 'updating' });
         } else if (line === 'native:store') {
           updateState({ nativeAvailable: false, status: 'store' });
         } else if (line === 'native:missing') {
