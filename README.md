@@ -1,6 +1,6 @@
 # Tempo Desktop
 
-**Version `0.0.6` (`v0.0.6`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
+**Version `0.0.7` (`v0.0.7`)** · A custom **YouTube Music** and **Spotify** desktop client for **Windows x64**, built on Electron and forked from [Pear Desktop](https://github.com/pear-devs/pear-desktop) (revision `3337446`) under the [MIT License](license).
 
 > [!IMPORTANT]
 > **Disclaimer:** This is an independent, unofficial open-source project and is not affiliated with, endorsed by, or connected to Google LLC, YouTube, or Spotify AB. Product names, logos, and trademarks belong to their respective owners and are used for identification purposes only. You use this software at your own risk.
@@ -12,9 +12,25 @@
 - **Custom Player Layout:** Centered playback bar with smooth drag-and-scrub progress slider, horizontal volume slider, **Song / Video** capsule switcher, draggable + click-to-play queue ordering, and segmented sidebar navigation slider.
 - **Built-in Native Spotify Mode:** Switch between YouTube Music and the native Windows Spotify desktop app inside the same window from the left sidebar using a 100% isolated Tempo runtime and private cache (never modifying your installed Spotify), unloading YouTube Music while Spotify is active to save RAM and automatically restoring the last used mode on startup.
 - **Synced Lyrics:** Preconfigured with **LRCLib** (default) and **YTMusic** providers, with lazy on-demand romanization.
-- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.6`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
+- **In-App Settings & Auto-Updates:** Open via the **Settings** button below Library or with `Ctrl+,`, showing the active app version (`Tempo Desktop · Version 0.0.7`), automatic GitHub Releases update checking for both Setup and Portable builds, custom CSS theme loading, and selectable app icons (`Tempo`, `Automatic` matching active YTM/Spotify mode, `Spotify`, `YouTube Music`).
 
 ---
+
+## What's New in Version 0.0.7
+
+- **Safe In-App Spotify Updater (`Update Spotify` / `Aktualizovat Spotify`):**
+  - Intercepts clicks on Spotify's in-app update button (top navigation bar and About dialog) before Spotify's built-in updater can collide with Tempo's isolated runtime.
+  - Displays a clean in-Tempo **Updating Spotify…** screen, shuts down all `Spotify.exe` processes to eliminate file locks and Error 24, runs the official installer silently (`/silent /skip-app-launch`), re-syncs and re-patches Tempo's private runtime, and seamlessly reopens updated Spotify inside Tempo.
+- **4K / High-DPI Spotify Scrolling & Artist Banner Stability:**
+  - Removed overly restrictive Chromium/CEF GPU tile memory (`192 MB`) and raster-thread caps that caused checkerboard tile corruption during fast 4K scrolling.
+  - Scoped `content-visibility` strictly to Home shelves, stopped stripping `will-change` from carousel cards, and prevented artist/album grid containers from re-animating during scroll so artist banners stay rock-solid.
+- **Hardened Top-Edge Window Dragging (Spotify Mode):**
+  - Added invisible layered edge guards (`EdgeGuardStrip`) above the embedded Spotify child window and Windows 8/10/11 compatibility manifest declarations so dragging downward from Spotify's top header edge always moves Tempo smoothly without child resize hijacks or flickering titlebars.
+- **Faster Application Startup (YouTube Music & Spotify):**
+  - Lazy-loaded non-critical main-process modules, overlapped initial `loadURL` with window presentation, and prelaunched `SpotifyHost` plus isolated runtime verification in parallel with Electron boot.
+- **Silky GPU Song-to-Player Cover Flight (YouTube Music):**
+  - Rebuilt the track-click cover-art transition into the player bar as a native GPU-composited CSS arc and removed root `:has()` style recalculations.
+  - Hid the broken empty player-bar thumbnail placeholder during playback launch and handed off cached cover artwork cleanly on flight landing.
 
 ## What's New in Version 0.0.6
 
@@ -82,8 +98,8 @@
 
 Depending on the release format in **Releases**, choose one of the following:
 
-- **`Tempo-Desktop-Portable-0.0.6-x64.exe`** — Single standalone executable that launches directly without installation.
-- **`Tempo-Desktop-Setup-0.0.6-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
+- **`Tempo-Desktop-Portable-0.0.7-x64.exe`** — Single standalone executable that launches directly without installation.
+- **`Tempo-Desktop-Setup-0.0.7-x64.exe`** — Standard Windows installer with Start Menu shortcut and uninstaller.
 - **`Tempo-Desktop-win-x64.zip`** — Portable archive; extract the entire folder and run `Tempo Desktop.exe`.
 
 > [!NOTE]
@@ -109,8 +125,8 @@ pnpm typecheck
 pnpm dist:win:dir
 
 # Single executables for GitHub Releases -> pack/
-pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.6-x64.exe
-pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.6-x64.exe
+pnpm dist:win:installer   # -> pack/Tempo-Desktop-Setup-0.0.7-x64.exe
+pnpm dist:win:portable    # -> pack/Tempo-Desktop-Portable-0.0.7-x64.exe
 pnpm dist:win             # -> both installer and portable executables
 ```
 
