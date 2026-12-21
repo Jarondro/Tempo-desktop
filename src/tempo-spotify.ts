@@ -1,32 +1,19 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
+import { app, shell, type BrowserWindow } from 'electron';
 
-import { app, dialog, shell, type BrowserWindow } from 'electron';
-
-import * as config from '@/config';
-import { syncWindowIconForMode } from '@/tempo-app-icon';
-import { preconnectYouTubeMusic, reclaimAppMemory } from '@/tempo-memory';
+import { layout, options } from './config';
+import { reclaimAppMemory } from './tempo-memory';
 
 const SPOTIFY_DOWNLOAD_URL = 'https://www.spotify.com/cz/download/windows/';
+export const assetsDir = app.isPackaged
+  ? path.join(process.resourcesPath, 'app.asar.unpacked', 'assets')
+  : path.join(app.getAppPath(), 'assets');
 
-export interface SpotifyUiState {
-  nativeAvailable: boolean;
-  status: 'loading' | 'updating' | 'ready' | 'missing' | 'store' | 'error';
-}
-
-const spotifyBackdrop = `
-  :root[data-tempo-spotify] body { background: #000000 !important; }
-  :root[data-tempo-spotify] ytmusic-app { opacity: 0 !important; }
-`;
-
-let activeNativeRestarter: (() => void) | null = null;
-let menuRefresher: (() => void) | null = null;
-
-export function setSpotifyMenuRefresher(refresher: (() => void) | null) {
-  menuRefresher = refresher;
-}
+type Status = 'loading' | 'updating' | 'ready' | 'missing' | 'store' | 'error' | 'stopped';
 
 export function findNativeSpotifyPath(): string | null {
   if (process.platform !== 'win32') return null;
@@ -76,591 +63,128 @@ export function isMicrosoftStoreSpotifyInstalled(): boolean {
   return false;
 }
 
-export function getSpotifyNativeUiEnabled(): boolean {
-  return config.get('options.spotifyNativeUi') ?? true;
+
+export interface SpotifyHostCallbacks {
+  onCheckTempoUpdate?: (lang?: 'cs' | 'en') => void;
 }
 
-export function getSpotifyAdBlockEnabled(): boolean {
-  return config.get('options.spotifyAdBlock') ?? true;
-}
-
-export function getSpotifyHideUpgradeEnabled(): boolean {
-  return config.get('options.spotifyHideUpgrade') ?? true;
-}
-
-export function getSpotifyAdBlockSyncRev(): number {
-  const rev = config.get('options.spotifyAdBlockSyncRev');
-  return typeof rev === 'number' && Number.isFinite(rev) ? rev : 0;
-}
-
-function buildSyncNativeUiArgs(nativeExe: string): string[] {
-  return [
-    '--sync-native-ui',
-    nativeExe,
-    getSpotifyNativeUiEnabled() ? '1' : '0',
-    getSpotifyAdBlockEnabled() ? '1' : '0',
-    getSpotifyHideUpgradeEnabled() ? '1' : '0',
-    String(getSpotifyAdBlockSyncRev()),
-  ];
-}
-
-function syncNativeSpotifyConfig() {
-  menuRefresher?.();
-  if (activeNativeRestarter) {
-    activeNativeRestarter();
-    return;
-  }
-  const nativeExe = findNativeSpotifyPath();
-  if (nativeExe) {
-    const hostExe = path.join(getAssetsDir(), 'spotify-host', 'SpotifyHost.exe');
-    if (existsSync(hostExe)) {
-      spawn(hostExe, buildSyncNativeUiArgs(nativeExe), {
-        windowsHide: true,
-      }).unref();
-    }
-  }
-}
-
-export function setSpotifyNativeUiEnabled(enabled: boolean) {
-  config.set('options.spotifyNativeUi', enabled);
-  syncNativeSpotifyConfig();
-}
-
-export function setSpotifyAdBlockEnabled(enabled: boolean) {
-  config.set('options.spotifyAdBlock', enabled);
-  config.set('options.spotifyAdBlockSyncRev', getSpotifyAdBlockSyncRev() + 1);
-  syncNativeSpotifyConfig();
-}
-
-export function setSpotifyHideUpgradeEnabled(enabled: boolean) {
-  config.set('options.spotifyHideUpgrade', enabled);
-  config.set('options.spotifyAdBlockSyncRev', getSpotifyAdBlockSyncRev() + 1);
-  syncNativeSpotifyConfig();
-}
-
-function getAssetsDir() {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'assets')
-    : path.join(app.getAppPath(), 'assets');
-}
-
-export function isSpotifyModeSupported() {
-  return process.platform === 'win32' && process.arch === 'x64';
-}
-
-export function shouldStartInSpotifyMode() {
-  return (
-    isSpotifyModeSupported() && config.get('options.lastMode') === 'spotify'
-  );
-}
-
-export function getSpotifyBackdropUrl(useInlineMenu: boolean) {
-  const fileUrl = pathToFileURL(
-    path.join(getAssetsDir(), 'spotify-backdrop.html'),
-  );
-  if (useInlineMenu) {
-    fileUrl.searchParams.set('titlebar', '1');
-  }
-  return fileUrl.toString();
-}
-
-function installSpotifyButtons(icon: string) {
-  let observedGuide: Element | null = null;
-  let observer: MutationObserver | null = null;
-
-  const rebindObserver = () => {
-    if (!observer || !document.body) return;
-    const guide = document.querySelector('ytmusic-guide-renderer');
-    if (guide && guide.isConnected) {
-      if (observedGuide !== guide) {
-        observer.disconnect();
-        observer.observe(guide, { childList: true, subtree: true });
-        observedGuide = guide;
-      }
-    } else if (observedGuide !== document.body) {
-      observer.disconnect();
-      observer.observe(document.body, { childList: true, subtree: true });
-      observedGuide = document.body;
-    }
-  };
-
-  const addButtons = () => {
-    for (const section of document.querySelectorAll(
-      'ytmusic-guide-section-renderer[is-primary]',
-    )) {
-      if (section.querySelector(':scope > .tempo-spotify-button')) continue;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'tempo-spotify-button';
-      button.title = 'Spotify';
-      const image = document.createElement('img');
-      image.src = icon;
-      image.alt = '';
-      const label = document.createElement('span');
-      label.textContent = 'Spotify';
-      button.append(image, label);
-      button.addEventListener('click', () => {
-        window.ipcRenderer.send('tempo:show-spotify');
-      });
-      section.append(button);
-    }
-    rebindObserver();
-  };
-  let frame = 0;
-  const scheduleAddButtons = () => {
-    if (frame || document.hidden) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      addButtons();
-    });
-  };
-  observer = new MutationObserver(scheduleAddButtons);
-  addButtons();
-  rebindObserver();
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleAddButtons();
-  });
-}
-
-export function setupSpotifyMode(
-  win: BrowserWindow,
-  useInlineMenu: boolean,
-  onEnsureYtmReady?: () => Promise<void>,
-  onRefreshTrayIcon?: () => void,
-) {
-  if (!isSpotifyModeSupported()) return;
-
-  const hostDir = path.join(getAssetsDir(), 'spotify-host');
-  let cachedIcon: string | null | undefined;
-  const getSpotifyIconDataUrl = (): string | null => {
-    if (cachedIcon !== undefined) return cachedIcon;
-    try {
-      cachedIcon =
-        'data:image/png;base64,' +
-        readFileSync(path.join(hostDir, 'spotify.png')).toString('base64');
-    } catch {
-      cachedIcon = null;
-    }
-    return cachedIcon;
-  };
-
+export function setupSpotify(win: BrowserWindow, callbacks?: SpotifyHostCallbacks) {
   const contents = win.webContents;
-  const musicOrigin = 'https://music.youtube.com';
-  const isMusic = (url: string) => URL.parse(url)?.origin === musicOrigin;
-  const isBackdrop = (url: string) => {
-    const parsed = URL.parse(url);
-    return (
-      parsed?.protocol === 'file:' &&
-      parsed.pathname.endsWith('/spotify-backdrop.html')
-    );
-  };
-  const hidesOnClose = Boolean(config.get('options.tray'));
-  const backdropUrl = getSpotifyBackdropUrl(useInlineMenu);
-  let lastMusicUrl = config.get('options.resumeOnStart')
-    ? config.get('url')
-    : config.defaultConfig.url;
-  let spotify: ChildProcessWithoutNullStreams | undefined;
-  let inSpotifyMode = false;
-  let restartPending = false;
-  let previousMute = false;
-  let isClosing = false;
-  let postReadyElectronTrimTimer: ReturnType<typeof setTimeout> | null = null;
+  const url = pathToFileURL(path.join(assetsDir, 'spotify-backdrop.html'));
+  if (layout.integrated) url.searchParams.set('titlebar', '1');
+  const backdrop = url.toString();
+  const hostExe = path.join(assetsDir, 'spotify-host', 'SpotifyHost.exe');
 
-  const clearPostReadyElectronTrim = () => {
-    if (postReadyElectronTrimTimer) {
-      clearTimeout(postReadyElectronTrimTimer);
-      postReadyElectronTrimTimer = null;
+  let status: Status = 'loading';
+  let host: ChildProcessWithoutNullStreams | undefined;
+  let closing = false;
+  let restarting = false;
+  let trimTimer: NodeJS.Timeout | undefined;
+
+  function update(next: Status) {
+    if (closing || contents.isDestroyed()) return;
+    status = next;
+    clearTimeout(trimTimer);
+    if (contents.getURL() === backdrop) contents.send('tempo:spotify-state', { status });
+    if (next === 'ready') {
+      trimTimer = setTimeout(() => {
+        if (!closing) reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: true });
+      }, 4500);
     }
-  };
-
-  const schedulePostReadyElectronTrim = () => {
-    clearPostReadyElectronTrim();
-    postReadyElectronTrimTimer = setTimeout(() => {
-      postReadyElectronTrimTimer = null;
-      if (
-        inSpotifyMode &&
-        !win.isDestroyed() &&
-        !contents.isDestroyed() &&
-        isBackdrop(contents.getURL())
-      ) {
-        reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: true });
-      }
-    }, 4500);
-  };
-
-  const computeMissingStatus = (): 'store' | 'missing' =>
-    isMicrosoftStoreSpotifyInstalled() ? 'store' : 'missing';
-
-  const initialNativeAvailable = Boolean(findNativeSpotifyPath());
-  let currentState: SpotifyUiState = {
-    nativeAvailable: initialNativeAvailable,
-    status: initialNativeAvailable ? 'loading' : computeMissingStatus(),
-  };
-
-  const broadcastState = () => {
-    if (win.isDestroyed() || contents.isDestroyed()) return;
-    contents.send('tempo:spotify-state', currentState);
-  };
-
-  const updateState = (patch: Partial<SpotifyUiState>) => {
-    currentState = { ...currentState, ...patch };
-    broadcastState();
-  };
-
-  const applyTitleBarOverlayForMode = (mode: 'spotify' | 'youtube-music') => {
-    if (!useInlineMenu || process.platform !== 'win32' || win.isDestroyed()) {
-      return;
-    }
-    try {
-      const height =
-        mode === 'spotify'
-          ? 64
-          : Math.max(32, Math.floor(68 * contents.getZoomFactor()));
-      win.setTitleBarOverlay({
-        color: '#00000000',
-        symbolColor: mode === 'spotify' ? '#e4e4e7' : '#ffffff',
-        height,
-      });
-    } catch {
-      // Ignore if titleBarOverlay is unavailable on this window/platform.
-    }
-  };
-
-  const closeCurrentHost = () => {
-    if (!spotify) return;
-    try {
-      if (spotify.stdin.writable) {
-        spotify.stdin.write('close\n');
-        spotify.stdin.end();
-      }
-    } catch {
-      // Ignore if host already exited.
-    }
-  };
-
-  const syncSpotifyWindow = () => {
-    if (spotify?.stdin.writable) spotify.stdin.write('focus\n');
-  };
-  const showSpotifyBackdrop = (visible: boolean) =>
-    contents
-      .executeJavaScript(
-        `document.documentElement.toggleAttribute('data-tempo-spotify', ${visible}); void 0`,
-      )
-      .catch(() => {});
-  const pauseYouTubeVideo = () =>
-    contents
-      .executeJavaScript(
-        "document.querySelector('ytmusic-player video')?.pause(); void 0",
-      )
-      .catch(() => {});
-  const markClosingOnQuit = () => {
-    isClosing = true;
-    closeCurrentHost();
-  };
-  app.on('before-quit', markClosingOnQuit);
-  win.on('close', () => {
-    // Only preserve Spotify mode on genuine close/quit, not tray-hide.
-    if (!hidesOnClose) isClosing = true;
-  });
-  for (const event of [
-    'show',
-    'hide',
-    'minimize',
-    'restore',
-    'focus',
-  ] as const) {
-    (win as NodeJS.EventEmitter).on(event, syncSpotifyWindow);
   }
-  contents.on('focus', () => {
-    if (spotify) syncSpotifyWindow();
-  });
 
-  contents.on('dom-ready', () => {
-    const currentUrl = contents.getURL();
-    if (isMusic(currentUrl)) {
-      lastMusicUrl = currentUrl;
-      contents
-        .insertCSS(spotifyBackdrop, { cssOrigin: 'user' })
-        .then(() => showSpotifyBackdrop(Boolean(spotify)))
-        .catch(console.error);
-      const icon = getSpotifyIconDataUrl();
-      if (icon) {
-        contents
-          .executeJavaScript(
-            `(${installSpotifyButtons.toString()})(${JSON.stringify(icon)})`,
-          )
-          .catch(console.error);
-      }
-      if (spotify) {
-        pauseYouTubeVideo();
-      }
-    } else if (inSpotifyMode && isBackdrop(currentUrl)) {
-      broadcastState();
-      reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: false });
-      setTimeout(() => {
-        if (
-          inSpotifyMode &&
-          !win.isDestroyed() &&
-          !contents.isDestroyed() &&
-          isBackdrop(contents.getURL())
-        ) {
-          reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: true });
-        }
-      }, 1200);
-    }
-  });
-  contents.on('media-started-playing', () => {
-    if (inSpotifyMode) {
-      pauseYouTubeVideo();
-    }
-  });
+  function stopHost() {
+    if (host?.stdin.writable) host.stdin.end('close\n');
+  }
 
-  const exitToYouTubeMusic = (failed: boolean) => {
-    inSpotifyMode = false;
-    restartPending = false;
-    clearPostReadyElectronTrim();
-
-    if (isClosing || win.isDestroyed() || contents.isDestroyed()) return;
-    config.set('options.lastMode', 'youtube-music');
-    syncWindowIconForMode(win, 'youtube-music');
-    onRefreshTrayIcon?.();
-    applyTitleBarOverlayForMode('youtube-music');
-    if (!config.get('options.customWindowTitle')) {
-      win.setTitle('YouTube Music');
-    }
-    contents.setAudioMuted(previousMute);
-
-    const targetUrl =
-      lastMusicUrl && isMusic(lastMusicUrl)
-        ? lastMusicUrl
-        : config.defaultConfig.url;
-    if (!isMusic(contents.getURL())) {
-      preconnectYouTubeMusic();
-      const readyPromise = onEnsureYtmReady ? onEnsureYtmReady() : Promise.resolve();
-      readyPromise
-        .catch(console.error)
-        .finally(() => {
-          if (!isClosing && !win.isDestroyed() && !contents.isDestroyed() && !inSpotifyMode) {
-            contents.loadURL(targetUrl).catch(console.error);
-          }
-        });
-    } else {
-      showSpotifyBackdrop(false);
-    }
-
-    if (failed) {
-      dialog
-        .showMessageBox(win, {
-          type: 'error',
-          message: 'Režim Spotify se nepodařilo spustit.',
-          buttons: ['OK'],
-        })
-        .catch(console.error);
-    } else if (win.isFocused()) {
-      contents.focus();
-    }
-  };
-
-  const startSpotify = (isInitialStartup = false) => {
-    if (spotify || win.isDestroyed() || contents.isDestroyed()) return;
-
-    const currentUrl = contents.getURL();
-    if (isMusic(currentUrl)) {
-      lastMusicUrl = currentUrl;
-    }
-
-    const nativeExe = findNativeSpotifyPath();
-    inSpotifyMode = true;
-
-    if (!isInitialStartup) {
-      if (config.get('options.lastMode') !== 'spotify') {
-        config.set('options.lastMode', 'spotify');
-      }
-      syncWindowIconForMode(win, 'spotify');
-      onRefreshTrayIcon?.();
-      applyTitleBarOverlayForMode('spotify');
-    }
-    if (!config.get('options.customWindowTitle')) {
-      win.setTitle('Tempo Desktop · Spotify');
-    }
-
-    if (isMusic(currentUrl)) {
-      previousMute = contents.isAudioMuted();
-      contents.setAudioMuted(true);
-      pauseYouTubeVideo();
-      reclaimAppMemory(win, { clearBlinkCache: true, trimWorkingSet: false });
-      contents.loadURL(backdropUrl).catch(console.error);
-    } else if (!isBackdrop(currentUrl)) {
-      previousMute = contents.isAudioMuted();
-      contents.setAudioMuted(true);
-    }
-
-    // If classic Spotify is not installed (or only Microsoft Store Spotify is present),
-    // render the clean HTML guidance card in spotify-backdrop.html without spawning SpotifyHost.
-    if (!nativeExe) {
-      updateState({
-        nativeAvailable: false,
-        status: computeMissingStatus(),
-      });
-      return;
-    }
-
-    updateState({
-      nativeAvailable: true,
-      status: 'loading',
-    });
-
+  function start() {
+    if (host || closing || win.isDestroyed()) return;
+    const exe = findNativeSpotifyPath();
+    if (!exe) return update(isMicrosoftStoreSpotifyInstalled() ? 'store' : 'missing');
+    if (!existsSync(hostExe)) return update('error');
+    update('loading');
     const handle = win.getNativeWindowHandle().readBigUInt64LE().toString();
-    // Integrate Tempo's window controls directly into Spotify's 64px top nav bar
-    // (header = 0, integratedOverlay = 1) so no separate black strip sits above Spotify.
-    const header = 0;
-    const integratedOverlay = useInlineMenu ? '1' : '0';
-
-    const hostArgs = [
-      handle,
-      String(header),
-      nativeExe,
-      getSpotifyNativeUiEnabled() ? '1' : '0',
-      getSpotifyAdBlockEnabled() ? '1' : '0',
-      getSpotifyHideUpgradeEnabled() ? '1' : '0',
-      String(getSpotifyAdBlockSyncRev()),
-      integratedOverlay,
+    const flags = [options.spotifyNativeUi, options.spotifyAdBlock, options.spotifyHideUpgrade];
+    const args = [
+      handle, '0', exe, ...flags.map(value => value ? '1' : '0'),
+      String(options.spotifyAdBlockSyncRev), layout.integrated ? '1' : '0',
     ];
-
-    const child = spawn(path.join(hostDir, 'SpotifyHost.exe'), hostArgs, {
-      windowsHide: true,
-    });
-    spotify = child;
-
-    let stdoutBuffer = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      if (spotify !== child) return;
-      stdoutBuffer += chunk;
-      let newlineIdx = stdoutBuffer.indexOf('\n');
-      while (newlineIdx !== -1) {
-        const line = stdoutBuffer.slice(0, newlineIdx).trim();
-        stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
-        if (line === 'native:ready') {
-          updateState({ nativeAvailable: true, status: 'ready' });
-          schedulePostReadyElectronTrim();
-        } else if (line === 'native:updating') {
-          updateState({ nativeAvailable: true, status: 'updating' });
-        } else if (line === 'native:store') {
-          updateState({ nativeAvailable: false, status: 'store' });
-        } else if (line === 'native:missing') {
-          updateState({ nativeAvailable: false, status: 'missing' });
-        } else if (line === 'native:error') {
-          updateState({ status: 'error' });
-        }
-        newlineIdx = stdoutBuffer.indexOf('\n');
+    const child = spawn(hostExe, args, { windowsHide: true });
+    host = child;
+    createInterface({ input: child.stdout }).on('line', line => {
+      if (host !== child || closing || restarting) return;
+      switch (line.trim()) {
+        case 'native:ready': update('ready'); break;
+        case 'native:updating': update('updating'); break;
+        case 'native:store': update('store'); break;
+        case 'native:missing': update('missing'); break;
+        case 'native:error': update('error'); break;
+        case 'tempo:check-update': callbacks?.onCheckTempoUpdate?.(); break;
+        case 'tempo:check-update:cs': callbacks?.onCheckTempoUpdate?.('cs'); break;
+        case 'tempo:check-update:en': callbacks?.onCheckTempoUpdate?.('en'); break;
       }
     });
-
-    child.stdin.on('error', () => {});
-    child.stderr.on('data', (chunk: Buffer) =>
-      console.error('Tempo Spotify:', chunk.toString().trim()),
-    );
-
-    const cleanup = (failed: boolean) => {
-      if (spotify !== child) return;
-      spotify = undefined;
-
-      if (restartPending && !isClosing && !win.isDestroyed()) {
-        restartPending = false;
-        startSpotify();
-        return;
+    child.stdin.on('error', () => {}); // The native window can close before the pipe.
+    child.stderr.on('data', chunk => console.error('Tempo Spotify:', chunk.toString().trim()));
+    child.once('error', error => console.error('SpotifyHost:', error));
+    child.once('close', code => {
+      if (host !== child) return;
+      host = undefined;
+      if (closing) return;
+      if (restarting) {
+        restarting = false;
+        start();
+      } else if (status !== 'missing' && status !== 'store') {
+        update(code === 0 && status === 'ready' ? 'stopped' : 'error');
       }
-      restartPending = false;
-      exitToYouTubeMusic(failed);
-    };
-    child.once('error', (error) => {
-      console.error('Tempo Spotify:', error);
-      cleanup(true);
     });
-    child.once('exit', (code) => cleanup(code !== 0));
-  };
-
-  activeNativeRestarter = () => {
-    if (!spotify) {
-      const nativeExe = findNativeSpotifyPath();
-      const hostExe = path.join(hostDir, 'SpotifyHost.exe');
-      if (nativeExe && existsSync(hostExe)) {
-        spawn(hostExe, buildSyncNativeUiArgs(nativeExe), {
-          windowsHide: true,
-        }).unref();
-      }
-      return;
-    }
-    restartPending = true;
-    updateState({ status: 'loading' });
-    closeCurrentHost();
-  };
-
-  contents.ipc.handle('tempo:spotify-get-state', (event) => {
-    if (!event.senderFrame || !isBackdrop(event.senderFrame.url)) return null;
-    const nativeAvailable = Boolean(findNativeSpotifyPath());
-    if (!nativeAvailable && !spotify) {
-      currentState = {
-        nativeAvailable: false,
-        status: computeMissingStatus(),
-      };
-    } else {
-      currentState = {
-        ...currentState,
-        nativeAvailable,
-      };
-    }
-    return currentState;
-  });
-
-  contents.ipc.on('tempo:spotify-open-download', (event) => {
-    if (!event.senderFrame || !isBackdrop(event.senderFrame.url)) return;
-    shell.openExternal(SPOTIFY_DOWNLOAD_URL).catch(console.error);
-  });
-
-  contents.ipc.on('tempo:spotify-retry', (event) => {
-    if (!event.senderFrame || !isBackdrop(event.senderFrame.url)) return;
-    if (spotify) {
-      restartPending = true;
-      updateState({ status: 'loading' });
-      closeCurrentHost();
-      return;
-    }
-    startSpotify();
-  });
-
-  contents.ipc.on('tempo:spotify-return-ytm', (event) => {
-    if (!event.senderFrame || !isBackdrop(event.senderFrame.url)) return;
-    restartPending = false;
-    if (spotify) {
-      closeCurrentHost();
-    } else {
-      exitToYouTubeMusic(false);
-    }
-  });
-
-  contents.ipc.on('tempo:show-spotify', (event) => {
-    if (
-      inSpotifyMode ||
-      spotify ||
-      !event.senderFrame ||
-      event.senderFrame.parent ||
-      !isMusic(event.senderFrame.url)
-    )
-      return;
-    startSpotify();
-  });
-
-  win.once('closed', () => {
-    isClosing = true;
-    clearPostReadyElectronTrim();
-    activeNativeRestarter = null;
-    app.off('before-quit', markClosingOnQuit);
-    closeCurrentHost();
-  });
-
-  if (shouldStartInSpotifyMode()) {
-    startSpotify(true);
   }
+
+  function restart() {
+    if (closing || restarting || status === 'updating') return;
+    if (!host) return start();
+    restarting = true;
+    update('loading');
+    stopHost();
+  }
+
+  function shutdown() {
+    closing = true;
+    clearTimeout(trimTimer);
+    stopHost();
+  }
+
+  function syncFocus() {
+    if (!closing && host?.stdin.writable) host.stdin.write('focus\n');
+  }
+  for (const event of ['show', 'hide', 'minimize', 'restore', 'focus']) {
+    (win as NodeJS.EventEmitter).on(event, syncFocus);
+  }
+  contents.on('focus', syncFocus);
+  app.once('before-quit', shutdown);
+  win.once('closed', () => {
+    app.off('before-quit', shutdown);
+    shutdown();
+  });
+
+  // Only the local, top-level startup page may control the player.
+  const allowed = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+    event.senderFrame === contents.mainFrame && event.senderFrame?.url === backdrop;
+  contents.ipc.handle('tempo:spotify-get-state', event => allowed(event) ? { status } : null);
+  contents.ipc.on('tempo:spotify-open-download', event => {
+    if (allowed(event)) shell.openExternal(SPOTIFY_DOWNLOAD_URL).catch(console.error);
+  });
+  contents.ipc.on('tempo:spotify-retry', event => {
+    if (allowed(event) && status !== 'ready' && status !== 'loading') restart();
+  });
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', event => event.preventDefault());
+  contents.on('dom-ready', () => {
+    contents.send('tempo:spotify-state', { status });
+    reclaimAppMemory(win, { clearBlinkCache: true });
+  });
+
+  start();
+  void win.loadURL(backdrop).catch(console.error);
+  return { restart };
 }

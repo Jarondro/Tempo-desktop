@@ -368,6 +368,31 @@ export function formatDownloadSize(bytes: number, lang: 'cs' | 'en'): string {
   return lang === 'cs' ? `${formatted.replace('.', ',')} MB` : `${formatted} MB`;
 }
 
+export function formatSpeed(bytesPerSec: number, lang: 'cs' | 'en'): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+  const mb = bytesPerSec / (1024 * 1024);
+  if (mb >= 1) {
+    const val = mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
+    return lang === 'cs' ? `${val.replace('.', ',')} MB/s` : `${val} MB/s`;
+  }
+  const kb = Math.max(1, Math.round(bytesPerSec / 1024));
+  return `${kb} KB/s`;
+}
+
+export function formatEta(seconds: number, lang: 'cs' | 'en'): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 60) {
+    return lang === 'cs' ? `~${s} s` : `~${s}s`;
+  }
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  if (lang === 'cs') {
+    return rem > 0 ? `~${mins} min ${rem} s` : `~${mins} min`;
+  }
+  return rem > 0 ? `~${mins}m ${rem}s` : `~${mins}m`;
+}
+
 export function buildPortableUpdaterScript(): string {
   return [
     'param(',

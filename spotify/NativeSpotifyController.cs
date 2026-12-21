@@ -109,7 +109,7 @@ internal sealed class NativeSpotifyController : IDisposable
         "--enable-smooth-scrolling " +
         "--disk-cache-size=83886080 --media-cache-size=25165824 " +
         "--no-pings " +
-        "--js-flags=\"--max-old-space-size=256 --expose-gc\"";
+        "--js-flags=\"--max-old-space-size=256 --expose-gc --memory-saver-mode\"";
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -762,7 +762,7 @@ internal sealed class NativeSpotifyController : IDisposable
 
         // Allow Spotify a short window to flush prefs and playback state cleanly.
         // If Spotify's "Close button minimizes to tray" hides the window instead of exiting,
-        // stop waiting early once it has hidden so switching back to YouTube Music feels instant.
+        // stop waiting early once the Spotify window is hidden.
         var sw = Stopwatch.StartNew();
         long hiddenSinceMs = -1;
         while (sw.ElapsedMilliseconds < 1400)
@@ -781,7 +781,7 @@ internal sealed class NativeSpotifyController : IDisposable
         }
 
         // Spotify's "Close button minimizes to tray" setting may keep processes resident after WM_CLOSE;
-        // terminate remaining processes so returning to YouTube Music frees 100% of Spotify RAM.
+        // release the remaining Spotify processes on shutdown.
         foreach (var proc in Process.GetProcessesByName("Spotify"))
         {
             try
@@ -861,7 +861,7 @@ internal sealed class NativeSpotifyController : IDisposable
         {
             try
             {
-                if (proc.HasExited) continue;
+                if (!IsTempoSpotifyProcess(proc)) continue;
                 IntPtr h = proc.Handle;
                 string cmd = TryGetProcessCommandLine(h);
                 if (cmd != null)
@@ -884,13 +884,21 @@ internal sealed class NativeSpotifyController : IDisposable
         }
     }
 
+    // Memory management applies only to Tempo's own Spotify runtime.
+    private static bool IsTempoSpotifyProcess(Process proc)
+    {
+        if (proc.HasExited) return false;
+        string expected = Path.Combine(NativeSpotifyPatcher.GetIsolatedRuntimeDirectory(), "Spotify.exe");
+        return string.Equals(proc.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase);
+    }
+
     public static void TrimSpotifyProcesses()
     {
         foreach (var proc in Process.GetProcessesByName("Spotify"))
         {
             try
             {
-                if (!proc.HasExited)
+                if (IsTempoSpotifyProcess(proc))
                 {
                     EmptyWorkingSet(proc.Handle);
                 }

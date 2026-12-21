@@ -29,9 +29,6 @@ internal sealed class SpotifyHost : Form
     private readonly string nativeSpotifyExe;
     private readonly NativePatchOptions patchOptions;
     private System.Threading.Tasks.Task<PrelaunchState> initialPrelaunchTask;
-    private Button topBackBtn;
-    private Button returnButton;
-    private bool recoveryIconsLoaded;
 
     private sealed class NativeHostPanel : Panel
     {
@@ -338,9 +335,7 @@ internal sealed class SpotifyHost : Form
     private readonly EdgeGuardStrip leftEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Left);
     private readonly EdgeGuardStrip rightEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Right);
     private readonly EdgeGuardStrip bottomEdgeGuard = new EdgeGuardStrip(EdgeGuardRole.Bottom);
-    private readonly Panel fallbackTopBar = new Panel();
     private readonly LinkLabel status = new LinkLabel();
-    private readonly ToolTip tips = new ToolTip();
     private readonly FlowLayoutPanel recovery = new FlowLayoutPanel();
     private readonly System.Windows.Forms.Timer follow = new System.Windows.Forms.Timer();
     private readonly System.Windows.Forms.Timer dragVerifyTimer = new System.Windows.Forms.Timer();
@@ -691,31 +686,6 @@ internal sealed class SpotifyHost : Form
         Text = "Tempo Desktop · Spotify";
         Size = new Size(1100, 720);
 
-        // Fallback top strip ONLY when Tempo runs with classic Windows titlebar (header == 0) AND native UI is off
-        fallbackTopBar.Dock = DockStyle.Top;
-        fallbackTopBar.Height = 36;
-        fallbackTopBar.BackColor = PureBlack;
-        fallbackTopBar.Padding = new Padding(8, 5, 8, 5);
-        fallbackTopBar.Visible = false;
-
-        topBackBtn = CreateCompactBarButton("YouTube Music", () =>
-        {
-            EmitEvent("return:ytm");
-            Close();
-        });
-        topBackBtn.Dock = DockStyle.Left;
-        tips.SetToolTip(topBackBtn, "Zpět do YouTube Music");
-        fallbackTopBar.Controls.Add(topBackBtn);
-
-        // Recovery bar shown only during fallback/error (icons decoded lazily on demand)
-        returnButton = TextButton("YouTube Music", () =>
-        {
-            EmitEvent("return:ytm");
-            Close();
-        });
-        tips.SetToolTip(returnButton, "Zpět do YouTube Music");
-        returnButton.TextImageRelation = TextImageRelation.ImageBeforeText;
-
         retryButton = TextButton("Znovu zkusit", async () => await StartNativePlayer());
         downloadButton = TextButton("Stáhnout přímo ze Spotify", () => OpenExternal(SpotifyDownloadUrl));
         downloadButton.Visible = false;
@@ -724,7 +694,6 @@ internal sealed class SpotifyHost : Form
         recovery.Height = 46;
         recovery.Padding = new Padding(10, 7, 10, 7);
         recovery.BackColor = Background;
-        recovery.Controls.Add(returnButton);
         recovery.Controls.Add(retryButton);
         recovery.Controls.Add(downloadButton);
 
@@ -758,7 +727,6 @@ internal sealed class SpotifyHost : Form
 
         Controls.Add(nativeHost);
         Controls.Add(status);
-        Controls.Add(fallbackTopBar);
         Controls.Add(recovery);
         ConfigureEdgeGuards();
 
@@ -792,45 +760,8 @@ internal sealed class SpotifyHost : Form
             follow.Dispose();
             dragVerifyTimer.Dispose();
             manualDragTimer.Dispose();
-            tips.Dispose();
             nativeController.Dispose();
         };
-    }
-
-    private void EnsureRecoveryIconsLoaded()
-    {
-        if (recoveryIconsLoaded) return;
-        recoveryIconsLoaded = true;
-        if (topBackBtn != null) AttachYoutubeIcon(topBackBtn, 16);
-        if (returnButton != null) AttachYoutubeIcon(returnButton, 20);
-    }
-
-    private void AttachYoutubeIcon(Button button, int size)
-    {
-        try
-        {
-            using (var image = Image.FromFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png")))
-                button.Image = new Bitmap(image, size, size);
-        }
-        catch { }
-    }
-
-    private Button CreateCompactBarButton(string text, Action action)
-    {
-        var button = new Button();
-        button.Text = " " + text;
-        button.AutoSize = true;
-        button.FlatStyle = FlatStyle.Flat;
-        button.FlatAppearance.BorderSize = 0;
-        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(36, 36, 42);
-        button.BackColor = Color.FromArgb(20, 20, 24);
-        button.ForeColor = Color.FromArgb(236, 236, 240);
-        button.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
-        button.Padding = new Padding(8, 0, 10, 0);
-        button.TextImageRelation = TextImageRelation.ImageBeforeText;
-        button.Cursor = Cursors.Hand;
-        button.Click += (sender, args) => action();
-        return button;
     }
 
     private Button TextButton(string text, Action action)
@@ -1112,6 +1043,17 @@ internal sealed class SpotifyHost : Form
                                 {
                                     if (!closingHost && !IsDisposed && IsHandleCreated)
                                         BeginInvoke(new Action(HandleSpotifyUpdate));
+                                }
+                                catch { }
+                            }
+                            else if (req.StartsWith("POST /check-tempo-update", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    string langTag = req.IndexOf("lang=en", StringComparison.OrdinalIgnoreCase) >= 0
+                                        ? "en"
+                                        : (req.IndexOf("lang=cs", StringComparison.OrdinalIgnoreCase) >= 0 ? "cs" : "");
+                                    EmitEvent(string.IsNullOrEmpty(langTag) ? "tempo:check-update" : "tempo:check-update:" + langTag);
                                 }
                                 catch { }
                             }
@@ -1633,10 +1575,8 @@ internal sealed class SpotifyHost : Form
         {
             if (!nativeController.CheckHealth(nativeHost, CurrentDpi()))
             {
-                // Spotify exited cleanly (e.g. via Tempo's in-app YouTube Music button calling LifecycleAPI.shutdown)
-                // -> return immediately to YouTube Music!
+                // Release the native surface so the parent can offer a restart.
                 initialized = false;
-                EmitEvent("return:ytm");
                 Close();
                 return;
             }
@@ -1814,7 +1754,6 @@ internal sealed class SpotifyHost : Form
         {
             initializing = false;
             ShowWindow(Handle, SW_HIDE);
-            EnsureRecoveryIconsLoaded();
             downloadButton.Visible = true;
             bool hasStoreVersion = NativeSpotifyController.IsMicrosoftStoreSpotifyInstalled();
             if (hasStoreVersion)
@@ -1843,8 +1782,6 @@ internal sealed class SpotifyHost : Form
         }
 
         downloadButton.Visible = false;
-        fallbackTopBar.Visible = !patchOptions.EnableEnhancements;
-        if (fallbackTopBar.Visible) EnsureRecoveryIconsLoaded();
         nativeHost.Visible = false;
 
         try
@@ -1945,7 +1882,6 @@ internal sealed class SpotifyHost : Form
 
     private void ShowStatus(string text, string linkUrl = null)
     {
-        EnsureRecoveryIconsLoaded();
         status.Links.Clear();
         status.Text = text;
         if (!string.IsNullOrEmpty(linkUrl))

@@ -1,27 +1,31 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import {
   app,
-  dialog,
+  BrowserWindow,
   net,
+  screen,
   shell,
-  type BrowserWindow,
-  type MessageBoxOptions,
-  type MessageBoxReturnValue,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
 } from 'electron';
 
-import * as config from '@/config';
-import { APPLICATION_NAME, resolveLanguage } from '@/i18n';
-import { getActiveAppMode } from '@/tempo-app-icon';
+import { options as preferences, save } from './config';
+import { assetsDir } from './tempo-spotify';
 import {
   buildNsisUpdaterScript,
   buildPortableUpdaterScript,
   computeFileSha512,
   detectInstallKind,
   formatDownloadSize,
+  formatEta,
   formatReleaseNotes,
+  formatSpeed,
+  GITHUB_OWNER,
+  GITHUB_REPO,
   isAllowedDownloadUrl,
   isNewerVersion,
   normalizeVersion,
@@ -33,102 +37,235 @@ import {
   type GitHubRelease,
   type GitHubReleaseAsset,
   type InstallKind,
-} from '@/tempo-updater-core';
-import { isTesting } from '@/utils/testing';
+  type ReleaseAssetSelection,
+} from './tempo-updater-core';
 
+const APPLICATION_NAME = 'Tempo Desktop';
 const STARTUP_CHECK_DELAY_MS = 5000;
 const REQUEST_TIMEOUT_MS = 12_000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MIN_INSTALLER_BYTES = 1024 * 1024;
 const STALE_TEMP_AGE_MS = 10 * 60 * 1000;
+const UPDATER_WIDTH = 500;
+const UPDATER_HEIGHT = 568;
 
-let activeOperation: 'checking' | 'downloading' | null = null;
-let startupTimer: ReturnType<typeof setTimeout> | null = null;
+type UpdaterPhase =
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error';
 
-interface UpdaterCopy {
-  checkingTitle: string;
-  alreadyChecking: string;
-  alreadyDownloading: string;
-  upToDateTitle: string;
-  upToDateMessage: string;
-  upToDateDetail: (version: string, installLabel: string) => string;
-  noReleasesDetail: (version: string, installLabel: string) => string;
-  availableTitle: string;
-  availableMessage: (version: string) => string;
-  currentVersionLine: (version: string) => string;
-  newVersionLine: (version: string) => string;
-  installTypeLine: (installLabel: string) => string;
-  sizeLine: (size: string) => string;
-  whatsNewHeading: string;
-  unpackedHint: string;
-  missingAssetHint: string;
-  skipCheckbox: (version: string) => string;
-  btnDownloadAndUpdate: string;
-  btnOpenGitHub: string;
-  btnLater: string;
-  btnClose: string;
-  btnInstallAndRestart: string;
-  btnCancel: string;
-  downloadingTag: (percent: number) => string;
-  readyTitle: string;
-  readyMessage: (version: string) => string;
-  readyDetailPortable: string;
-  readyDetailNsis: string;
-  errorTitle: string;
-  checkErrorMessage: string;
-  downloadErrorMessage: string;
-  installLabels: Record<InstallKind, string>;
+type StepState = 'pending' | 'active' | 'done' | 'error';
+
+interface LogEntry {
+  time: string;
+  text: string;
+  tone?: 'info' | 'ok' | 'warn' | 'err';
 }
 
-function getUpdaterCopy(): { lang: 'cs' | 'en'; copy: UpdaterCopy } {
-  const lang = resolveLanguage(config.get('options.language'));
+interface UpdaterViewState {
+  phase: UpdaterPhase;
+  lang: 'cs' | 'en';
+  headline: string;
+  subtitle: string;
+  currentVersion: string;
+  latestVersion: string;
+  installLabel: string;
+  sizeText: string;
+  canAutoInstall: boolean;
+  percent: number;
+  progressText: string;
+  downloadedText: string;
+  speedText: string;
+  etaText: string;
+  hintText: string;
+  errorDetail: string;
+  releaseNotes: string;
+  skipLabel: string;
+  steps: {
+    check: StepState;
+    download: StepState;
+    verify: StepState;
+    install: StepState;
+  };
+  logs: LogEntry[];
+  labels: Record<string, string>;
+}
+
+interface UpdaterCopy {
+  windowTitle: string;
+  minimize: string;
+  close: string;
+  stepCheck: string;
+  stepDownload: string;
+  stepVerify: string;
+  stepInstall: string;
+  teleDownloaded: string;
+  teleSpeed: string;
+  teleEta: string;
+  whatsNew: string;
+  activityLog: string;
+  btnCancel: string;
+  btnClose: string;
+  btnLater: string;
+  btnGitHub: string;
+  btnDownloadGitHub: string;
+  btnDownload: string;
+  btnBackground: string;
+  btnCancelDownload: string;
+  btnVerifying: string;
+  btnInstall: string;
+  btnInstalling: string;
+  btnRecheck: string;
+  btnRetry: string;
+  checkingHeadline: string;
+  checkingSub: string;
+  checkingProgress: string;
+  upToDateHeadline: string;
+  upToDateSub: (version: string, installLabel: string) => string;
+  noReleasesSub: (version: string, installLabel: string) => string;
+  availableHeadline: (version: string) => string;
+  availableSub: string;
+  unpackedHint: string;
+  missingAssetHint: string;
+  skipLabel: (version: string) => string;
+  downloadingHeadline: (version: string) => string;
+  downloadingSub: (fileName: string) => string;
+  downloadingProgress: (fileName: string) => string;
+  downloadingTag: (percent: number) => string;
+  verifyingHeadline: string;
+  verifyingSub: string;
+  verifyingPeProgress: string;
+  verifyingHashProgress: (metaName: string) => string;
+  readyHeadline: (version: string) => string;
+  readySubPortable: string;
+  readySubNsis: string;
+  readyProgress: string;
+  installingHeadline: string;
+  installingSubPortable: string;
+  installingSubNsis: string;
+  installingProgress: string;
+  errorCheckHeadline: string;
+  errorCheckSub: string;
+  errorDownloadHeadline: string;
+  errorDownloadSub: string;
+  installLabels: Record<InstallKind, string>;
+  logConnectApi: (repo: string) => string;
+  logNoRelease: string;
+  logUpToDate: (latest: string, current: string) => string;
+  logFoundRelease: (version: string, file: string, size: string) => string;
+  logFoundReleaseNoAsset: (version: string) => string;
+  logDownloadStart: (file: string) => string;
+  logDownloadDone: (size: string) => string;
+  logDownloadCancelled: string;
+  logVerifyPe: string;
+  logVerifyPeOk: string;
+  logVerifyHash: (meta: string) => string;
+  logVerifyHashOk: (meta: string) => string;
+  logVerifyNoHash: string;
+  logReady: string;
+  logLaunchHelper: string;
+  logError: (msg: string) => string;
+}
+
+function getUpdaterCopy(langOverride?: 'cs' | 'en'): { lang: 'cs' | 'en'; copy: UpdaterCopy } {
+  const lang: 'cs' | 'en' =
+    langOverride ?? ((preferences.language || app.getLocale()).startsWith('cs') ? 'cs' : 'en');
   if (lang === 'cs') {
     return {
       lang,
       copy: {
-        checkingTitle: 'Aktualizace',
-        alreadyChecking: 'Kontrola aktualizací již probíhá.',
-        alreadyDownloading: 'Aktualizace se právě stahuje na pozadí.',
-        upToDateTitle: 'Aktualizace',
-        upToDateMessage: `${APPLICATION_NAME} je aktuální`,
-        upToDateDetail: (version, installLabel) =>
-          `Používáš nejnovější verzi ${version} (${installLabel}).`,
-        noReleasesDetail: (version, installLabel) =>
-          `Používáš verzi ${version} (${installLabel}). Na GitHubu zatím není vydána žádná novější verze.`,
-        availableTitle: 'Dostupná aktualizace',
-        availableMessage: (version) =>
-          `Je dostupná nová verze ${APPLICATION_NAME} ${version}`,
-        currentVersionLine: (version) => `Aktuální verze: ${version}`,
-        newVersionLine: (version) => `Nová verze: ${version}`,
-        installTypeLine: (installLabel) => `Typ instalace: ${installLabel}`,
-        sizeLine: (size) => `Velikost ke stažení: ${size}`,
-        whatsNewHeading: 'Co je nového:',
-        unpackedHint:
-          'Používáš rozbalenou verzi aplikace — novou verzi si můžeš stáhnout přímo z GitHub Releases.',
-        missingAssetHint:
-          'V tomto vydání na GitHubu nebyl nalezen odpovídající balíček pro automatickou aktualizaci. Otevři stránku vydání a stáhni si ho ručně.',
-        skipCheckbox: (version) => `Přeskočit verzi ${version}`,
-        btnDownloadAndUpdate: 'Stáhnout a aktualizovat',
-        btnOpenGitHub: 'Zobrazit na GitHubu',
-        btnLater: 'Později',
-        btnClose: 'Zavřít',
-        btnInstallAndRestart: 'Aktualizovat a restartovat',
+        windowTitle: `${APPLICATION_NAME} · Aktualizace`,
+        minimize: 'Minimalizovat',
+        close: 'Zavřít',
+        stepCheck: 'Kontrola',
+        stepDownload: 'Stažení',
+        stepVerify: 'Ověření',
+        stepInstall: 'Instalace',
+        teleDownloaded: 'Staženo',
+        teleSpeed: 'Rychlost',
+        teleEta: 'Zbývá',
+        whatsNew: 'Co je nového',
+        activityLog: 'Průběh',
         btnCancel: 'Zrušit',
+        btnClose: 'Zavřít',
+        btnLater: 'Později',
+        btnGitHub: 'GitHub ↗',
+        btnDownloadGitHub: 'Stáhnout z GitHubu ↗',
+        btnDownload: 'Stáhnout a aktualizovat',
+        btnBackground: 'Skrýt na pozadí',
+        btnCancelDownload: 'Zrušit stahování',
+        btnVerifying: 'Ověřuji integritu…',
+        btnInstall: 'Aktualizovat a restartovat',
+        btnInstalling: 'Spouštím instalaci…',
+        btnRecheck: 'Zkontrolovat znovu',
+        btnRetry: 'Zkusit znovu',
+        checkingHeadline: 'Kontroluji aktualizace…',
+        checkingSub: 'Připojuji se k GitHub Releases a zjišťuji nejnovější verzi.',
+        checkingProgress: 'Dotaz na GitHub Releases API…',
+        upToDateHeadline: `${APPLICATION_NAME} je aktuální`,
+        upToDateSub: (version, installLabel) =>
+          `Používáš nejnovější vydání v${version} (${installLabel}).`,
+        noReleasesSub: (version, installLabel) =>
+          `Používáš verzi v${version} (${installLabel}). Na GitHubu zatím není zveřejněná žádná novější verze.`,
+        availableHeadline: (version) => `Je dostupná nová verze v${version}`,
+        availableSub: 'Aktualizaci můžeš stáhnout a nainstalovat jedním kliknutím přímo odtud.',
+        unpackedHint:
+          'Používáš rozbalenou verzi aplikace — automatické přepsání funguje u instalátoru (Setup) a Portable verze. Novou verzi si můžeš stáhnout na GitHubu.',
+        missingAssetHint:
+          'V tomto vydání na GitHubu nebyl nalezen odpovídající balíček pro tento typ instalace. Otevři GitHub Releases a stáhni ho ručně.',
+        skipLabel: (version) => `Přeskočit verzi v${version}`,
+        downloadingHeadline: (version) => `Stahuji verzi v${version}…`,
+        downloadingSub: (fileName) => `Stahování balíčku ${fileName} ze serverů GitHub.`,
+        downloadingProgress: (fileName) => `Stahuji ${fileName}…`,
         downloadingTag: (percent) => `Stahování aktualizace ${percent} %`,
-        readyTitle: 'Aktualizace je připravena',
-        readyMessage: (version) => `Verze ${version} byla stažena a ověřena`,
-        readyDetailPortable:
-          'Aplikace se nyní zavře, automaticky nahradí stávající portable soubor novou verzí a znovu se spustí.',
-        readyDetailNsis:
-          'Aplikace se nyní zavře, automaticky nainstaluje novou verzi a znovu se spustí.',
-        errorTitle: 'Chyba aktualizace',
-        checkErrorMessage: 'Nepodařilo se zkontrolovat aktualizace',
-        downloadErrorMessage: 'Nepodařilo se stáhnout nebo ověřit aktualizaci',
+        verifyingHeadline: 'Ověřuji bezpečnost balíčku…',
+        verifyingSub: 'Kontroluji velikost, hlavičku spustitelného souboru a kontrolní součet SHA-512.',
+        verifyingPeProgress: 'Kontrola velikosti a Windows PE hlavičky…',
+        verifyingHashProgress: (metaName) => `Počítám a ověřuji SHA-512 proti ${metaName}…`,
+        readyHeadline: (version) => `Verze v${version} je připravena`,
+        readySubPortable:
+          'Balíček byl stažen a ověřen. Po kliknutí se Tempo zavře, automaticky vymění portable soubor a znovu se spustí.',
+        readySubNsis:
+          'Balíček byl stažen a ověřen. Po kliknutí se Tempo zavře, tiše nainstaluje novou verzi a znovu se spustí.',
+        readyProgress: 'Ověření dokončeno — připraveno k instalaci',
+        installingHeadline: 'Instaluji aktualizaci…',
+        installingSubPortable:
+          'Zavírám Tempo Desktop, nahrazuji portable soubor novou verzí a za chvíli aplikaci znovu spustím.',
+        installingSubNsis:
+          'Zavírám Tempo Desktop, spouštím tichou instalaci nové verze a za chvíli aplikaci znovu spustím.',
+        installingProgress: 'Předávám řízení instalačnímu pomocníkovi…',
+        errorCheckHeadline: 'Kontrola aktualizací selhala',
+        errorCheckSub: 'Nepodařilo se spojit s GitHub Releases. Zkontroluj připojení nebo zkus kontrolu znovu.',
+        errorDownloadHeadline: 'Aktualizaci se nepodařilo dokončit',
+        errorDownloadSub: 'Během stahování nebo ověřování balíčku došlo k chybě.',
         installLabels: {
           portable: 'Portable',
-          nsis: 'Nainstalovaná verze (Setup)',
+          nsis: 'Instalace (Setup)',
           unpacked: 'Rozbalená verze',
         },
+        logConnectApi: (repo) => `Připojuji se k api.github.com/repos/${repo}/releases/latest…`,
+        logNoRelease: 'Na GitHubu zatím nebylo nalezeno zveřejněné vydání.',
+        logUpToDate: (latest, current) => `Nejnovější vydání na GitHubu je v${latest} (aktuální v${current}).`,
+        logFoundRelease: (version, file, size) =>
+          `Nalezena verze v${version} — balíček ${file}${size ? ` (${size})` : ''}.`,
+        logFoundReleaseNoAsset: (version) =>
+          `Nalezena verze v${version} (bez automatického balíčku pro tento režim).`,
+        logDownloadStart: (file) => `Zahajuji stahování ${file}…`,
+        logDownloadDone: (size) => `Stahování dokončeno (${size}).`,
+        logDownloadCancelled: 'Stahování bylo zrušeno uživatelem.',
+        logVerifyPe: 'Kontroluji velikost souboru a Windows PE hlavičku…',
+        logVerifyPeOk: 'Velikost i Windows PE hlavička jsou v pořádku.',
+        logVerifyHash: (meta) => `Ověřuji SHA-512 kontrolní součet podle ${meta}…`,
+        logVerifyHashOk: (meta) => `SHA-512 ověřeno proti ${meta} — integrita v pořádku.`,
+        logVerifyNoHash: 'Vydání neobsahuje SHA-512 soubor — základní kontrola prošla.',
+        logReady: 'Aktualizace je připravena k instalaci a restartu.',
+        logLaunchHelper: 'Spouštím instalační pomocník a ukončuji Tempo Desktop…',
+        logError: (msg) => `Chyba: ${msg}`,
       },
     };
   }
@@ -136,51 +273,103 @@ function getUpdaterCopy(): { lang: 'cs' | 'en'; copy: UpdaterCopy } {
   return {
     lang,
     copy: {
-      checkingTitle: 'Updates',
-      alreadyChecking: 'An update check is already in progress.',
-      alreadyDownloading: 'An update is currently downloading.',
-      upToDateTitle: 'Updates',
-      upToDateMessage: `${APPLICATION_NAME} is up to date`,
-      upToDateDetail: (version, installLabel) =>
-        `You are using the latest version ${version} (${installLabel}).`,
-      noReleasesDetail: (version, installLabel) =>
-        `You are using version ${version} (${installLabel}). No newer release has been published on GitHub yet.`,
-      availableTitle: 'Update Available',
-      availableMessage: (version) =>
-        `A new version of ${APPLICATION_NAME} (${version}) is available`,
-      currentVersionLine: (version) => `Current version: ${version}`,
-      newVersionLine: (version) => `New version: ${version}`,
-      installTypeLine: (installLabel) => `Installation type: ${installLabel}`,
-      sizeLine: (size) => `Download size: ${size}`,
-      whatsNewHeading: 'Release notes:',
-      unpackedHint:
-        'You are running an unpacked build — download the latest release directly from GitHub Releases.',
-      missingAssetHint:
-        'No matching Windows package was found in this GitHub release for automatic updating. Please download it manually from GitHub.',
-      skipCheckbox: (version) => `Skip version ${version}`,
-      btnDownloadAndUpdate: 'Download and Update',
-      btnOpenGitHub: 'View on GitHub',
-      btnLater: 'Later',
-      btnClose: 'Close',
-      btnInstallAndRestart: 'Update and Restart',
+      windowTitle: `${APPLICATION_NAME} · Updates`,
+      minimize: 'Minimize',
+      close: 'Close',
+      stepCheck: 'Check',
+      stepDownload: 'Download',
+      stepVerify: 'Verify',
+      stepInstall: 'Install',
+      teleDownloaded: 'Downloaded',
+      teleSpeed: 'Speed',
+      teleEta: 'Remaining',
+      whatsNew: "What's new",
+      activityLog: 'Activity',
       btnCancel: 'Cancel',
+      btnClose: 'Close',
+      btnLater: 'Later',
+      btnGitHub: 'GitHub ↗',
+      btnDownloadGitHub: 'Download on GitHub ↗',
+      btnDownload: 'Download & Update',
+      btnBackground: 'Hide to background',
+      btnCancelDownload: 'Cancel download',
+      btnVerifying: 'Verifying…',
+      btnInstall: 'Update & Restart',
+      btnInstalling: 'Installing…',
+      btnRecheck: 'Check again',
+      btnRetry: 'Try again',
+      checkingHeadline: 'Checking for updates…',
+      checkingSub: 'Connecting to GitHub Releases to check for the latest build.',
+      checkingProgress: 'Querying GitHub Releases API…',
+      upToDateHeadline: `${APPLICATION_NAME} is up to date`,
+      upToDateSub: (version, installLabel) =>
+        `You are running the latest version v${version} (${installLabel}).`,
+      noReleasesSub: (version, installLabel) =>
+        `You are running version v${version} (${installLabel}). No newer release is published on GitHub yet.`,
+      availableHeadline: (version) => `Version v${version} is available`,
+      availableSub: 'You can download, verify, and install the update right from here.',
+      unpackedHint:
+        'You are running an unpacked build — automatic updates work with the Setup installer and Portable builds. Download the new version from GitHub.',
+      missingAssetHint:
+        'No matching Windows package was found in this GitHub release. Open GitHub Releases to download it manually.',
+      skipLabel: (version) => `Skip version v${version}`,
+      downloadingHeadline: (version) => `Downloading v${version}…`,
+      downloadingSub: (fileName) => `Downloading ${fileName} from GitHub Releases.`,
+      downloadingProgress: (fileName) => `Downloading ${fileName}…`,
       downloadingTag: (percent) => `Downloading update ${percent}%`,
-      readyTitle: 'Update Ready',
-      readyMessage: (version) => `Version ${version} has been downloaded and verified`,
-      readyDetailPortable:
-        'Tempo Desktop will now close, automatically replace the portable executable with the new version, and relaunch.',
-      readyDetailNsis:
-        'Tempo Desktop will now close, automatically install the new version, and relaunch.',
-      errorTitle: 'Update Error',
-      checkErrorMessage: 'Could not check for updates',
-      downloadErrorMessage: 'Could not download or verify the update',
+      verifyingHeadline: 'Verifying package integrity…',
+      verifyingSub: 'Checking file size, Windows executable header, and SHA-512 digest.',
+      verifyingPeProgress: 'Checking file size and Windows PE header…',
+      verifyingHashProgress: (metaName) => `Verifying SHA-512 digest against ${metaName}…`,
+      readyHeadline: (version) => `Version v${version} is ready`,
+      readySubPortable:
+        'Package downloaded and verified. Tempo will close, swap the portable executable, and relaunch automatically.',
+      readySubNsis:
+        'Package downloaded and verified. Tempo will close, install the update silently, and relaunch automatically.',
+      readyProgress: 'Verification passed — ready to install',
+      installingHeadline: 'Installing update…',
+      installingSubPortable:
+        'Closing Tempo Desktop, replacing the portable executable, and relaunching shortly.',
+      installingSubNsis:
+        'Closing Tempo Desktop, running the silent installer, and relaunching shortly.',
+      installingProgress: 'Handing off to the update helper…',
+      errorCheckHeadline: 'Update check failed',
+      errorCheckSub: 'Could not reach GitHub Releases. Check your connection or try again.',
+      errorDownloadHeadline: 'Update could not be completed',
+      errorDownloadSub: 'An error occurred while downloading or verifying the package.',
       installLabels: {
         portable: 'Portable',
         nsis: 'Installed (Setup)',
         unpacked: 'Unpacked build',
       },
+      logConnectApi: (repo) => `Connecting to api.github.com/repos/${repo}/releases/latest…`,
+      logNoRelease: 'No published release found on GitHub yet.',
+      logUpToDate: (latest, current) => `Latest GitHub release is v${latest} (current v${current}).`,
+      logFoundRelease: (version, file, size) =>
+        `Found v${version} — package ${file}${size ? ` (${size})` : ''}.`,
+      logFoundReleaseNoAsset: (version) =>
+        `Found v${version} (no auto-update package for this install type).`,
+      logDownloadStart: (file) => `Starting download of ${file}…`,
+      logDownloadDone: (size) => `Download finished (${size}).`,
+      logDownloadCancelled: 'Download cancelled by user.',
+      logVerifyPe: 'Checking file size and Windows PE header…',
+      logVerifyPeOk: 'File size and Windows PE header passed.',
+      logVerifyHash: (meta) => `Verifying SHA-512 checksum against ${meta}…`,
+      logVerifyHashOk: (meta) => `SHA-512 verified against ${meta} — package intact.`,
+      logVerifyNoHash: 'Release has no SHA-512 manifest — basic validation passed.',
+      logReady: 'Update verified and ready to install.',
+      logLaunchHelper: 'Launching update helper and quitting Tempo Desktop…',
+      logError: (msg) => `Error: ${msg}`,
     },
   };
+}
+
+function formatLogTime(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
 }
 
 function getUpdaterTempRoot(): string {
@@ -263,25 +452,9 @@ async function waitForWindowVisibleIfNeeded(
   });
 }
 
-async function showMessageBoxSafe(
-  win: BrowserWindow,
-  options: MessageBoxOptions,
-): Promise<MessageBoxReturnValue> {
-  // When SpotifyHost.exe is overlaying the Electron window, an unparented
-  // system dialog guarantees the prompt appears cleanly above Spotify.
-  if (
-    win.isDestroyed() ||
-    !win.isVisible() ||
-    getActiveAppMode() === 'spotify'
-  ) {
-    return await dialog.showMessageBox(options);
-  }
-  return await dialog.showMessageBox(win, options);
-}
-
 function getRequestHeaders(): Record<string, string> {
   return {
-    'Accept': 'application/vnd.github+json',
+    Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': `Tempo-Desktop/${app.getVersion()}`,
   };
@@ -321,12 +494,14 @@ function parseGitHubRelease(raw: unknown): GitHubRelease | null {
   };
 }
 
-async function fetchLatestRelease(): Promise<
-  { status: 'ok'; release: GitHubRelease } | { status: 'no-release' }
-> {
+async function fetchLatestRelease(
+  signal?: AbortSignal,
+): Promise<{ status: 'ok'; release: GitHubRelease } | { status: 'no-release' }> {
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const response = await net.fetch(RELEASES_API_URL, {
     headers: getRequestHeaders(),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: combined,
   });
 
   if (response.status === 404) {
@@ -359,170 +534,6 @@ async function fetchTextAsset(asset: GitHubReleaseAsset): Promise<string | null>
     return await response.text();
   } catch {
     return null;
-  }
-}
-
-async function downloadAndVerifyAsset(
-  win: BrowserWindow,
-  asset: GitHubReleaseAsset,
-  installKind: InstallKind,
-  latestYmlAsset: GitHubReleaseAsset | null,
-  checksumAsset: GitHubReleaseAsset | null,
-  copy: UpdaterCopy,
-): Promise<{ runDir: string; downloadedExe: string }> {
-  if (!isAllowedDownloadUrl(asset.browser_download_url)) {
-    throw new Error('Blocked download URL outside GitHub release hosts.');
-  }
-
-  const tempRoot = getUpdaterTempRoot();
-  const runDir = path.join(tempRoot, `run-${Date.now()}`);
-  fs.mkdirSync(runDir, { recursive: true });
-
-  const safeFileName = path.basename(asset.name).replace(/[<>:"/\\|?*]/g, '_');
-  const partPath = path.join(runDir, `${safeFileName}.part`);
-  const finalPath = path.join(runDir, safeFileName);
-
-  const originalTitle = !win.isDestroyed() ? win.getTitle() : '';
-  let lastProgressTag = '';
-
-  const updateProgressUi = (ratio: number) => {
-    if (win.isDestroyed()) return;
-    const clamped = Math.max(0.02, Math.min(1, ratio));
-    win.setProgressBar(clamped);
-    const percent = Math.min(99, Math.max(1, Math.round(clamped * 100)));
-    const tag = copy.downloadingTag(percent);
-    if (tag !== lastProgressTag && originalTitle) {
-      lastProgressTag = tag;
-      win.setTitle(`${originalTitle} — ${tag}`);
-    }
-  };
-
-  try {
-    if (!win.isDestroyed()) {
-      win.setProgressBar(0.02);
-    }
-
-    const response = await net.fetch(asset.browser_download_url, {
-      headers: {
-        'User-Agent': `Tempo-Desktop/${app.getVersion()}`,
-      },
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
-
-    if (!response.ok || !response.body) {
-      throw new Error(`Download failed with HTTP ${response.status}`);
-    }
-
-    const headerLength = Number(response.headers.get('content-length') ?? 0);
-    const totalBytes =
-      Number.isFinite(headerLength) && headerLength > 0
-        ? headerLength
-        : asset.size;
-
-    const writer = fs.createWriteStream(partPath);
-    const reader = response.body.getReader();
-    let downloadedBytes = 0;
-    let lastUiUpdateMs = 0;
-
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-
-        downloadedBytes += value.byteLength;
-        if (!writer.write(value)) {
-          await new Promise<void>((resolve, reject) => {
-            writer.once('drain', resolve);
-            writer.once('error', reject);
-          });
-        }
-
-        const now = Date.now();
-        if (totalBytes > 0 && now - lastUiUpdateMs >= 180) {
-          lastUiUpdateMs = now;
-          updateProgressUi(downloadedBytes / totalBytes);
-        }
-      }
-
-      await new Promise<void>((resolve, reject) => {
-        writer.once('error', reject);
-        writer.end(() => resolve());
-      });
-    } catch (error) {
-      writer.destroy();
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore reader cancel errors.
-      }
-      throw error;
-    }
-
-    if (downloadedBytes < MIN_INSTALLER_BYTES) {
-      throw new Error(
-        `Downloaded file is unexpectedly small (${downloadedBytes} bytes).`,
-      );
-    }
-
-    if (asset.size > 0 && downloadedBytes !== asset.size) {
-      throw new Error(
-        `Downloaded file size mismatch (expected ${asset.size}, got ${downloadedBytes}).`,
-      );
-    }
-
-    if (!verifyPeMagicHeader(partPath)) {
-      throw new Error('Downloaded file is not a valid Windows executable.');
-    }
-
-    // Verify SHA-512 against latest.yml (NSIS) or attached checksum metadata if available.
-    const metadataCandidates: GitHubReleaseAsset[] = [];
-    if (installKind === 'nsis' && latestYmlAsset) {
-      metadataCandidates.push(latestYmlAsset);
-    }
-    if (checksumAsset) {
-      metadataCandidates.push(checksumAsset);
-    }
-
-    for (const metaAsset of metadataCandidates) {
-      const metaText = await fetchTextAsset(metaAsset);
-      if (!metaText) continue;
-      const expected = parseExpectedSha512(metaText, asset.name);
-      if (!expected) continue;
-
-      const actual = await computeFileSha512(partPath, expected.encoding);
-      const matches =
-        expected.encoding === 'hex'
-          ? actual.toLowerCase() === expected.digest.toLowerCase()
-          : actual === expected.digest;
-      if (!matches) {
-        throw new Error(
-          `SHA-512 verification failed against ${metaAsset.name}.`,
-        );
-      }
-      break;
-    }
-
-    fs.renameSync(partPath, finalPath);
-    return { runDir, downloadedExe: finalPath };
-  } catch (error) {
-    try {
-      fs.rmSync(runDir, { recursive: true, force: true });
-    } catch {
-      // Ignore temp cleanup failure.
-    }
-    throw error;
-  } finally {
-    if (!win.isDestroyed()) {
-      win.setProgressBar(-1);
-      if (
-        originalTitle &&
-        lastProgressTag &&
-        win.getTitle() === `${originalTitle} — ${lastProgressTag}`
-      ) {
-        win.setTitle(originalTitle);
-      }
-    }
   }
 }
 
@@ -583,14 +594,6 @@ function launchUpdateHelperAndQuit(
   fs.writeFileSync(jobPath, JSON.stringify(jobPayload, null, 2), 'utf8');
   fs.writeFileSync(scriptPath, scriptContent, 'ascii');
 
-  // Spawn Windows PowerShell via `cmd.exe /d /c start "" /b` with `cwd: runDir`:
-  // 1) Spawning `powershell.exe` directly with Node's `detached: true` sets
-  //    DETACHED_PROCESS (no console host), causing PowerShell 5.1 to abort
-  //    silently before executing line 1.
-  // 2) Setting `cwd: runDir` uses Win32 UTF-16LE lpCurrentDirectory so the
-  //    `-File .\\<scriptName>` argument stays pure ASCII (immune to Unicode,
-  //    spaces, `&`, `[` in user paths) AND never holds a handle inside Portable's
-  //    temporary extraction directory.
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const cmdExe = path.join(systemRoot, 'System32', 'cmd.exe');
   const psExe = path.join(
@@ -634,12 +637,628 @@ function launchUpdateHelperAndQuit(
   app.quit();
 }
 
+// Live updater session state
+let mainWindowRef: BrowserWindow | null = null;
+let updaterWin: BrowserWindow | null = null;
+let startupTimer: ReturnType<typeof setTimeout> | null = null;
+let activeOperation: 'checking' | 'downloading' | 'verifying' | 'installing' | null = null;
+let activeAbort: AbortController | null = null;
+let activeLangOverride: 'cs' | 'en' | undefined;
+let activeRelease: GitHubRelease | null = null;
+let activeLatestVersion = '';
+let activeInstallKind: InstallKind = 'unpacked';
+let activeSelection: ReleaseAssetSelection | null = null;
+let activeDownloaded: { runDir: string; downloadedExe: string } | null = null;
+let activeReleaseUrl = RELEASES_PAGE_URL;
+let activityLogs: LogEntry[] = [];
+let viewState: UpdaterViewState | null = null;
+
+function buildStaticLabels(copy: UpdaterCopy): Record<string, string> {
+  return {
+    windowTitle: copy.windowTitle,
+    minimize: copy.minimize,
+    close: copy.close,
+    stepCheck: copy.stepCheck,
+    stepDownload: copy.stepDownload,
+    stepVerify: copy.stepVerify,
+    stepInstall: copy.stepInstall,
+    teleDownloaded: copy.teleDownloaded,
+    teleSpeed: copy.teleSpeed,
+    teleEta: copy.teleEta,
+    whatsNew: copy.whatsNew,
+    activityLog: copy.activityLog,
+    btnCancel: copy.btnCancel,
+    btnClose: copy.btnClose,
+    btnLater: copy.btnLater,
+    btnGitHub: copy.btnGitHub,
+    btnDownloadGitHub: copy.btnDownloadGitHub,
+    btnDownload: copy.btnDownload,
+    btnBackground: copy.btnBackground,
+    btnCancelDownload: copy.btnCancelDownload,
+    btnVerifying: copy.btnVerifying,
+    btnInstall: copy.btnInstall,
+    btnInstalling: copy.btnInstalling,
+    btnRecheck: copy.btnRecheck,
+    btnRetry: copy.btnRetry,
+  };
+}
+
+function pushLog(text: string, tone: LogEntry['tone'] = 'info'): void {
+  activityLogs = [...activityLogs.slice(-24), { time: formatLogTime(), text, tone }];
+  if (viewState) {
+    viewState = { ...viewState, logs: activityLogs };
+    broadcastState();
+  }
+}
+
+function setState(patch: Partial<UpdaterViewState>): void {
+  const { lang, copy } = getUpdaterCopy(activeLangOverride);
+  const currentVersion = normalizeVersion(app.getVersion()) ?? app.getVersion();
+  const base: UpdaterViewState = viewState ?? {
+    phase: 'checking',
+    lang,
+    headline: copy.checkingHeadline,
+    subtitle: copy.checkingSub,
+    currentVersion,
+    latestVersion: '',
+    installLabel: copy.installLabels[activeInstallKind],
+    sizeText: '',
+    canAutoInstall: false,
+    percent: 0,
+    progressText: copy.checkingProgress,
+    downloadedText: '—',
+    speedText: '—',
+    etaText: '—',
+    hintText: '',
+    errorDetail: '',
+    releaseNotes: '',
+    skipLabel: '',
+    steps: { check: 'active', download: 'pending', verify: 'pending', install: 'pending' },
+    logs: activityLogs,
+    labels: buildStaticLabels(copy),
+  };
+  viewState = {
+    ...base,
+    ...patch,
+    lang,
+    labels: buildStaticLabels(copy),
+    logs: activityLogs,
+  };
+  broadcastState();
+}
+
+function broadcastState(): void {
+  if (!viewState || !updaterWin || updaterWin.isDestroyed()) return;
+  try {
+    updaterWin.webContents.send('tempo:updater-state', viewState);
+  } catch {
+    // Ignore transient send failures during close.
+  }
+}
+
+function cleanupPendingDownload(): void {
+  const dl = activeDownloaded;
+  activeDownloaded = null;
+  if (!dl) return;
+  try {
+    fs.rmSync(dl.runDir, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+function resolveUpdaterBounds(parentWin: BrowserWindow | null): { x: number; y: number } | undefined {
+  try {
+    if (parentWin && !parentWin.isDestroyed()) {
+      const parentBounds = parentWin.getBounds();
+      const work = screen.getDisplayMatching(parentBounds).workArea;
+      const x = Math.round(parentBounds.x + (parentBounds.width - UPDATER_WIDTH) / 2);
+      const y = Math.round(parentBounds.y + (parentBounds.height - UPDATER_HEIGHT) / 2);
+      return {
+        x: Math.max(work.x + 12, Math.min(x, work.x + work.width - UPDATER_WIDTH - 12)),
+        y: Math.max(work.y + 12, Math.min(y, work.y + work.height - UPDATER_HEIGHT - 12)),
+      };
+    }
+  } catch {
+    // Fall back to default center.
+  }
+  return undefined;
+}
+
+function openOrFocusUpdaterWindow(parentWin: BrowserWindow | null): BrowserWindow {
+  if (updaterWin && !updaterWin.isDestroyed()) {
+    if (updaterWin.isMinimized()) updaterWin.restore();
+    updaterWin.show();
+    updaterWin.focus();
+    broadcastState();
+    return updaterWin;
+  }
+
+  const pos = resolveUpdaterBounds(parentWin);
+  const tempoIcon = preferences.appIcon === 'tempo';
+  const icon = tempoIcon
+    ? path.join(assetsDir, 'generated/icons/win/icon.ico')
+    : path.join(assetsDir, 'app-icons/spotify.ico');
+  const htmlPath = path.join(assetsDir, 'tempo-updater.html');
+  const pageUrl = pathToFileURL(htmlPath).toString();
+
+  const child = new BrowserWindow({
+    title: getUpdaterCopy(activeLangOverride).copy.windowTitle,
+    icon,
+    width: UPDATER_WIDTH,
+    height: UPDATER_HEIGHT,
+    ...(pos ?? { center: true }),
+    parent: parentWin && !parentWin.isDestroyed() ? parentWin : undefined,
+    modal: false,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: true,
+    fullscreenable: false,
+    show: false,
+    backgroundColor: '#0b0c10',
+    webPreferences: {
+      preload: path.join(__dirname, 'updater-preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+
+  updaterWin = child;
+  const wc = child.webContents;
+  const isAllowedSender = (ev: IpcMainEvent | IpcMainInvokeEvent) =>
+    ev.senderFrame === wc.mainFrame && ev.senderFrame?.url === pageUrl;
+
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (ev) => ev.preventDefault());
+
+  wc.ipc.handle('tempo:updater-get-state', (ev) => (isAllowedSender(ev) ? viewState : null));
+  wc.ipc.on('tempo:updater-action', (ev, action: unknown, payload: unknown) => {
+    if (!isAllowedSender(ev) || typeof action !== 'string') return;
+    handleUpdaterUiAction(action, payload);
+  });
+
+  child.once('ready-to-show', () => {
+    if (!child.isDestroyed()) {
+      child.show();
+      child.focus();
+      broadcastState();
+    }
+  });
+
+  wc.on('dom-ready', () => {
+    broadcastState();
+  });
+
+  child.on('closed', () => {
+    if (updaterWin === child) {
+      updaterWin = null;
+    }
+    if (activeOperation === 'checking') {
+      activeAbort?.abort();
+    }
+    if (activeOperation === null && activeDownloaded) {
+      cleanupPendingDownload();
+    }
+  });
+
+  void child.loadURL(pageUrl).catch(console.error);
+  return child;
+}
+
+function closeUpdaterWindow(): void {
+  if (updaterWin && !updaterWin.isDestroyed()) {
+    updaterWin.close();
+  }
+}
+
+function showAvailableState(cancelledMsg?: string): void {
+  const { lang, copy } = getUpdaterCopy(activeLangOverride);
+  const currentVersion = normalizeVersion(app.getVersion()) ?? app.getVersion();
+  const asset = activeSelection?.asset ?? null;
+  const canAutoInstall =
+    (activeInstallKind === 'portable' || activeInstallKind === 'nsis') && asset !== null;
+  const sizeText = asset && asset.size > 0 ? formatDownloadSize(asset.size, lang) : '';
+  let hintText = cancelledMsg || '';
+  if (!hintText) {
+    if (activeInstallKind === 'unpacked') hintText = copy.unpackedHint;
+    else if (!asset) hintText = copy.missingAssetHint;
+  }
+
+  setState({
+    phase: 'available',
+    headline: copy.availableHeadline(activeLatestVersion),
+    subtitle: copy.availableSub,
+    currentVersion,
+    latestVersion: activeLatestVersion,
+    installLabel: copy.installLabels[activeInstallKind],
+    sizeText,
+    canAutoInstall,
+    percent: 0,
+    progressText: '',
+    downloadedText: '—',
+    speedText: '—',
+    etaText: '—',
+    hintText,
+    errorDetail: '',
+    releaseNotes: formatReleaseNotes(activeRelease?.body, 1400),
+    skipLabel: copy.skipLabel(activeLatestVersion),
+    steps: { check: 'done', download: 'pending', verify: 'pending', install: 'pending' },
+  });
+}
+
+async function startDownloadFlow(): Promise<void> {
+  if (activeOperation !== null) return;
+  const win = mainWindowRef;
+  const asset = activeSelection?.asset ?? null;
+  if (!asset || (activeInstallKind !== 'portable' && activeInstallKind !== 'nsis')) {
+    shell.openExternal(activeReleaseUrl).catch(console.error);
+    return;
+  }
+
+  if (!isAllowedDownloadUrl(asset.browser_download_url)) {
+    const { copy } = getUpdaterCopy(activeLangOverride);
+    const msg = 'Blocked download URL outside GitHub release hosts.';
+    pushLog(copy.logError(msg), 'err');
+    setState({
+      phase: 'error',
+      headline: copy.errorDownloadHeadline,
+      subtitle: copy.errorDownloadSub,
+      errorDetail: msg,
+      steps: { check: 'done', download: 'error', verify: 'pending', install: 'pending' },
+    });
+    return;
+  }
+
+  cleanupPendingDownload();
+  if (activeLatestVersion && preferences.skippedUpdateVersion === activeLatestVersion) {
+    preferences.skippedUpdateVersion = '';
+    save();
+  }
+
+  const { lang, copy } = getUpdaterCopy(activeLangOverride);
+  activeOperation = 'downloading';
+  const abort = new AbortController();
+  activeAbort = abort;
+
+  const tempRoot = getUpdaterTempRoot();
+  const runDir = path.join(tempRoot, `run-${Date.now()}`);
+  fs.mkdirSync(runDir, { recursive: true });
+
+  const safeFileName = path.basename(asset.name).replace(/[<>:"/\\|?*]/g, '_');
+  const partPath = path.join(runDir, `${safeFileName}.part`);
+  const finalPath = path.join(runDir, safeFileName);
+  const totalLabelInit = asset.size > 0 ? formatDownloadSize(asset.size, lang) : '';
+
+  pushLog(copy.logDownloadStart(asset.name), 'info');
+  setState({
+    phase: 'downloading',
+    headline: copy.downloadingHeadline(activeLatestVersion),
+    subtitle: copy.downloadingSub(asset.name),
+    percent: 1,
+    progressText: copy.downloadingProgress(asset.name),
+    downloadedText: totalLabelInit ? `0 MB / ${totalLabelInit}` : '0 MB',
+    speedText: '—',
+    etaText: '—',
+    hintText: '',
+    errorDetail: '',
+    steps: { check: 'done', download: 'active', verify: 'pending', install: 'pending' },
+  });
+
+  const setTaskbarProgress = (ratio: number) => {
+    if (win && !win.isDestroyed()) win.setProgressBar(ratio);
+    if (updaterWin && !updaterWin.isDestroyed()) updaterWin.setProgressBar(ratio);
+  };
+
+  try {
+    setTaskbarProgress(0.02);
+
+    const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+    const response = await net.fetch(asset.browser_download_url, {
+      headers: {
+        'User-Agent': `Tempo-Desktop/${app.getVersion()}`,
+      },
+      signal: AbortSignal.any([abort.signal, timeoutSignal]),
+    });
+
+    if (!response.ok || !response.body) {
+      throw new Error(`Download failed with HTTP ${response.status}`);
+    }
+
+    const headerLength = Number(response.headers.get('content-length') ?? 0);
+    const totalBytes =
+      Number.isFinite(headerLength) && headerLength > 0 ? headerLength : asset.size;
+
+    const writer = fs.createWriteStream(partPath);
+    const reader = response.body.getReader();
+    let downloadedBytes = 0;
+    let lastSampleMs = Date.now();
+    let lastSampleBytes = 0;
+    let emaSpeed = 0;
+    let lastUiUpdateMs = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        downloadedBytes += value.byteLength;
+        if (!writer.write(value)) {
+          await new Promise<void>((resolve, reject) => {
+            writer.once('drain', resolve);
+            writer.once('error', reject);
+          });
+        }
+
+        const now = Date.now();
+        if (now - lastUiUpdateMs >= 120) {
+          const dtSec = Math.max(0.05, (now - lastSampleMs) / 1000);
+          const instantSpeed = (downloadedBytes - lastSampleBytes) / dtSec;
+          emaSpeed = emaSpeed > 0 ? emaSpeed * 0.65 + instantSpeed * 0.35 : instantSpeed;
+          lastSampleMs = now;
+          lastSampleBytes = downloadedBytes;
+          lastUiUpdateMs = now;
+
+          const ratio = totalBytes > 0 ? Math.max(0.01, Math.min(1, downloadedBytes / totalBytes)) : 0.05;
+          const pct = Math.min(99, Math.max(1, Math.round(ratio * 100)));
+          const dlText = totalBytes > 0
+            ? `${formatDownloadSize(downloadedBytes, lang)} / ${formatDownloadSize(totalBytes, lang)}`
+            : formatDownloadSize(downloadedBytes, lang);
+          const remainingBytes = Math.max(0, totalBytes - downloadedBytes);
+          const etaSec = emaSpeed > 0 && totalBytes > 0 ? remainingBytes / emaSpeed : 0;
+
+          setTaskbarProgress(ratio);
+          setState({
+            percent: pct,
+            downloadedText: dlText,
+            speedText: formatSpeed(emaSpeed, lang),
+            etaText: formatEta(etaSec, lang),
+          });
+        }
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        writer.once('error', reject);
+        writer.end(() => resolve());
+      });
+    } catch (error) {
+      writer.destroy();
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancel errors.
+      }
+      throw error;
+    }
+
+    const doneSizeText = formatDownloadSize(downloadedBytes, lang);
+    pushLog(copy.logDownloadDone(doneSizeText), 'ok');
+
+    // Phase 3: Verification (size, PE header, SHA-512)
+    activeOperation = 'verifying';
+    setTaskbarProgress(2); // indeterminate pulse on Windows taskbar
+    pushLog(copy.logVerifyPe, 'info');
+    setState({
+      phase: 'verifying',
+      headline: copy.verifyingHeadline,
+      subtitle: copy.verifyingSub,
+      percent: 100,
+      progressText: copy.verifyingPeProgress,
+      downloadedText: doneSizeText,
+      speedText: formatSpeed(emaSpeed, lang),
+      etaText: '0 s',
+      steps: { check: 'done', download: 'done', verify: 'active', install: 'pending' },
+    });
+
+    if (downloadedBytes < MIN_INSTALLER_BYTES) {
+      throw new Error(`Downloaded file is unexpectedly small (${downloadedBytes} bytes).`);
+    }
+    if (asset.size > 0 && downloadedBytes !== asset.size) {
+      throw new Error(`Downloaded file size mismatch (expected ${asset.size}, got ${downloadedBytes}).`);
+    }
+    if (!verifyPeMagicHeader(partPath)) {
+      throw new Error('Downloaded file is not a valid Windows executable.');
+    }
+    pushLog(copy.logVerifyPeOk, 'ok');
+
+    const metadataCandidates: GitHubReleaseAsset[] = [];
+    if (activeInstallKind === 'nsis' && activeSelection?.latestYmlAsset) {
+      metadataCandidates.push(activeSelection.latestYmlAsset);
+    }
+    if (activeSelection?.checksumAsset) {
+      metadataCandidates.push(activeSelection.checksumAsset);
+    }
+
+    let verifiedByMeta = false;
+    for (const metaAsset of metadataCandidates) {
+      setState({ progressText: copy.verifyingHashProgress(metaAsset.name) });
+      pushLog(copy.logVerifyHash(metaAsset.name), 'info');
+      const metaText = await fetchTextAsset(metaAsset);
+      if (!metaText) continue;
+      const expected = parseExpectedSha512(metaText, asset.name);
+      if (!expected) continue;
+
+      const actual = await computeFileSha512(partPath, expected.encoding);
+      const matches =
+        expected.encoding === 'hex'
+          ? actual.toLowerCase() === expected.digest.toLowerCase()
+          : actual === expected.digest;
+      if (!matches) {
+        throw new Error(`SHA-512 verification failed against ${metaAsset.name}.`);
+      }
+      verifiedByMeta = true;
+      pushLog(copy.logVerifyHashOk(metaAsset.name), 'ok');
+      break;
+    }
+
+    if (!verifiedByMeta) {
+      pushLog(copy.logVerifyNoHash, 'warn');
+    }
+
+    fs.renameSync(partPath, finalPath);
+    activeDownloaded = { runDir, downloadedExe: finalPath };
+    activeOperation = null;
+    activeAbort = null;
+    setTaskbarProgress(-1);
+
+    pushLog(copy.logReady, 'ok');
+    setState({
+      phase: 'ready',
+      headline: copy.readyHeadline(activeLatestVersion),
+      subtitle:
+        activeInstallKind === 'portable' ? copy.readySubPortable : copy.readySubNsis,
+      percent: 100,
+      progressText: copy.readyProgress,
+      downloadedText: doneSizeText,
+      etaText: '—',
+      steps: { check: 'done', download: 'done', verify: 'done', install: 'active' },
+    });
+
+    // Bring window to front if user hid it to background during download
+    openOrFocusUpdaterWindow(mainWindowRef);
+  } catch (error) {
+    try {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp cleanup failure.
+    }
+    const wasVerify = activeOperation === 'verifying';
+    activeOperation = null;
+    activeAbort = null;
+    setTaskbarProgress(-1);
+
+    if (abort.signal.aborted) {
+      pushLog(copy.logDownloadCancelled, 'warn');
+      showAvailableState(copy.logDownloadCancelled);
+      return;
+    }
+
+    const detail = error instanceof Error ? error.message : String(error);
+    pushLog(copy.logError(detail), 'err');
+    setState({
+      phase: 'error',
+      headline: copy.errorDownloadHeadline,
+      subtitle: copy.errorDownloadSub,
+      errorDetail: detail,
+      steps: {
+        check: 'done',
+        download: wasVerify ? 'done' : 'error',
+        verify: wasVerify ? 'error' : 'pending',
+        install: 'pending',
+      },
+    });
+    openOrFocusUpdaterWindow(mainWindowRef);
+  }
+}
+
+function startInstallFlow(): void {
+  if (activeOperation !== null) return;
+  if (!activeDownloaded || (activeInstallKind !== 'portable' && activeInstallKind !== 'nsis')) {
+    return;
+  }
+  const { copy } = getUpdaterCopy(activeLangOverride);
+  const downloaded = activeDownloaded;
+  activeDownloaded = null;
+  activeOperation = 'installing';
+
+  pushLog(copy.logLaunchHelper, 'info');
+  setState({
+    phase: 'installing',
+    headline: copy.installingHeadline,
+    subtitle:
+      activeInstallKind === 'portable'
+        ? copy.installingSubPortable
+        : copy.installingSubNsis,
+    percent: 100,
+    progressText: copy.installingProgress,
+    steps: { check: 'done', download: 'done', verify: 'done', install: 'active' },
+  });
+
+  // Brief pause so the user clearly sees the final handoff state before quitting.
+  setTimeout(() => {
+    try {
+      launchUpdateHelperAndQuit(
+        activeInstallKind as 'portable' | 'nsis',
+        downloaded.runDir,
+        downloaded.downloadedExe,
+      );
+    } catch (error) {
+      activeOperation = null;
+      const detail = error instanceof Error ? error.message : String(error);
+      pushLog(copy.logError(detail), 'err');
+      setState({
+        phase: 'error',
+        headline: copy.errorDownloadHeadline,
+        subtitle: copy.errorDownloadSub,
+        errorDetail: detail,
+        steps: { check: 'done', download: 'done', verify: 'done', install: 'error' },
+      });
+    }
+  }, 450);
+}
+
+function handleUpdaterUiAction(action: string, payload: unknown): void {
+  switch (action) {
+    case 'minimize':
+      if (updaterWin && !updaterWin.isDestroyed()) updaterWin.minimize();
+      break;
+    case 'close':
+      if (activeOperation === 'checking') {
+        activeAbort?.abort();
+      }
+      if (activeOperation === 'downloading') {
+        if (updaterWin && !updaterWin.isDestroyed()) updaterWin.minimize();
+        return;
+      }
+      if (activeOperation === 'verifying' || activeOperation === 'installing') return;
+      cleanupPendingDownload();
+      closeUpdaterWindow();
+      break;
+    case 'dismiss': {
+      const skip =
+        typeof payload === 'object' &&
+        payload !== null &&
+        (payload as { skip?: boolean }).skip === true;
+      if (skip && activeLatestVersion) {
+        preferences.skippedUpdateVersion = activeLatestVersion;
+        save();
+      }
+      cleanupPendingDownload();
+      closeUpdaterWindow();
+      break;
+    }
+    case 'open-github':
+      shell.openExternal(activeReleaseUrl).catch(console.error);
+      break;
+    case 'start-download':
+      void startDownloadFlow();
+      break;
+    case 'cancel-download':
+      if (activeOperation === 'downloading') {
+        activeAbort?.abort();
+      }
+      break;
+    case 'install-now':
+      startInstallFlow();
+      break;
+    case 'recheck':
+      if (mainWindowRef && !mainWindowRef.isDestroyed()) {
+        void checkForUpdates(mainWindowRef, { silent: false, langOverride: activeLangOverride });
+      }
+      break;
+  }
+}
+
 export function getAutoCheckUpdatesEnabled(): boolean {
-  return config.get('options.autoCheckUpdates') !== false;
+  return preferences.autoCheckUpdates !== false;
 }
 
 export function setAutoCheckUpdatesEnabled(enabled: boolean): void {
-  config.set('options.autoCheckUpdates', enabled);
+  preferences.autoCheckUpdates = enabled;
+  save();
 }
 
 export function getCurrentInstallKind(): InstallKind {
@@ -653,67 +1272,91 @@ export function getCurrentInstallKind(): InstallKind {
 
 export async function checkForUpdates(
   win: BrowserWindow,
-  options: { silent: boolean },
+  options: { silent: boolean; langOverride?: 'cs' | 'en' },
 ): Promise<void> {
-  const { silent } = options;
-  const { lang, copy } = getUpdaterCopy();
+  const { silent, langOverride } = options;
+  mainWindowRef = win;
+  if (langOverride) activeLangOverride = langOverride;
+  const { lang, copy } = getUpdaterCopy(activeLangOverride);
 
   if (activeOperation !== null) {
     if (!silent) {
-      await showMessageBoxSafe(win, {
-        type: 'info',
-        title: copy.checkingTitle,
-        message:
-          activeOperation === 'downloading'
-            ? copy.alreadyDownloading
-            : copy.alreadyChecking,
-        buttons: [copy.btnClose],
-      });
+      openOrFocusUpdaterWindow(win);
     }
     return;
   }
 
   activeOperation = 'checking';
+  activeInstallKind = getCurrentInstallKind();
+  const currentVersion = normalizeVersion(app.getVersion()) ?? app.getVersion();
+  const installLabel = copy.installLabels[activeInstallKind];
+  const abort = new AbortController();
+  activeAbort = abort;
+
+  activityLogs = [];
+  activeRelease = null;
+  activeLatestVersion = '';
+  activeSelection = null;
+  activeReleaseUrl = RELEASES_PAGE_URL;
+  cleanupPendingDownload();
+
+  setState({
+    phase: 'checking',
+    headline: copy.checkingHeadline,
+    subtitle: copy.checkingSub,
+    currentVersion,
+    latestVersion: '',
+    installLabel,
+    sizeText: '',
+    canAutoInstall: false,
+    percent: 0,
+    progressText: copy.checkingProgress,
+    downloadedText: '—',
+    speedText: '—',
+    etaText: '—',
+    hintText: '',
+    errorDetail: '',
+    releaseNotes: '',
+    skipLabel: '',
+    steps: { check: 'active', download: 'pending', verify: 'pending', install: 'pending' },
+  });
+  pushLog(copy.logConnectApi(`${GITHUB_OWNER}/${GITHUB_REPO}`), 'info');
+
+  if (!silent) {
+    openOrFocusUpdaterWindow(win);
+  }
+
   let result: Awaited<ReturnType<typeof fetchLatestRelease>>;
   try {
-    result = await fetchLatestRelease();
+    result = await fetchLatestRelease(abort.signal);
   } catch (error) {
     activeOperation = null;
-    if (!silent) {
-      const errorDetail =
-        error instanceof Error ? error.message : String(error);
-      const response = await showMessageBoxSafe(win, {
-        type: 'warning',
-        title: copy.errorTitle,
-        message: copy.checkErrorMessage,
-        detail: errorDetail,
-        buttons: [copy.btnOpenGitHub, copy.btnClose],
-        defaultId: 1,
-        cancelId: 1,
-      });
-      if (response.response === 0) {
-        shell.openExternal(RELEASES_PAGE_URL).catch(console.error);
-      }
-    }
+    activeAbort = null;
+    if (abort.signal.aborted) return;
+
+    const detail = error instanceof Error ? error.message : String(error);
+    pushLog(copy.logError(detail), 'err');
+    setState({
+      phase: 'error',
+      headline: copy.errorCheckHeadline,
+      subtitle: copy.errorCheckSub,
+      errorDetail: detail,
+      steps: { check: 'error', download: 'pending', verify: 'pending', install: 'pending' },
+    });
     return;
   }
 
   activeOperation = null;
-
-  const currentVersion = normalizeVersion(app.getVersion()) ?? app.getVersion();
-  const installKind = getCurrentInstallKind();
-  const installLabel = copy.installLabels[installKind];
+  activeAbort = null;
 
   if (result.status === 'no-release') {
-    if (!silent) {
-      await showMessageBoxSafe(win, {
-        type: 'info',
-        title: copy.upToDateTitle,
-        message: copy.upToDateMessage,
-        detail: copy.noReleasesDetail(currentVersion, installLabel),
-        buttons: [copy.btnClose],
-      });
-    }
+    pushLog(copy.logNoRelease, 'info');
+    setState({
+      phase: 'up-to-date',
+      headline: copy.upToDateHeadline,
+      subtitle: copy.noReleasesSub(currentVersion, installLabel),
+      steps: { check: 'done', download: 'pending', verify: 'pending', install: 'pending' },
+    });
     return;
   }
 
@@ -722,19 +1365,17 @@ export async function checkForUpdates(
     normalizeVersion(release.tag_name) ?? normalizeVersion(release.name);
 
   if (!latestVersion || !isNewerVersion(latestVersion, currentVersion)) {
-    if (!silent) {
-      await showMessageBoxSafe(win, {
-        type: 'info',
-        title: copy.upToDateTitle,
-        message: copy.upToDateMessage,
-        detail: copy.upToDateDetail(currentVersion, installLabel),
-        buttons: [copy.btnClose],
-      });
-    }
+    pushLog(copy.logUpToDate(latestVersion || currentVersion, currentVersion), 'ok');
+    setState({
+      phase: 'up-to-date',
+      headline: copy.upToDateHeadline,
+      subtitle: copy.upToDateSub(currentVersion, installLabel),
+      steps: { check: 'done', download: 'pending', verify: 'pending', install: 'pending' },
+    });
     return;
   }
 
-  const skippedVersion = config.get('options.skippedUpdateVersion');
+  const skippedVersion = preferences.skippedUpdateVersion;
   if (silent && skippedVersion && skippedVersion === latestVersion) {
     return;
   }
@@ -742,160 +1383,28 @@ export async function checkForUpdates(
   const visible = await waitForWindowVisibleIfNeeded(win, silent);
   if (!visible) return;
 
-  const selection = selectReleaseAssets(release.assets, installKind);
-  const canAutoInstall =
-    (installKind === 'portable' || installKind === 'nsis') &&
-    selection.asset !== null;
-
-  const detailLines: string[] = [
-    copy.currentVersionLine(currentVersion),
-    copy.newVersionLine(latestVersion),
-    copy.installTypeLine(installLabel),
-  ];
-
-  if (canAutoInstall && selection.asset && selection.asset.size > 0) {
-    detailLines.push(
-      copy.sizeLine(formatDownloadSize(selection.asset.size, lang)),
-    );
-  }
-
-  if (installKind === 'unpacked') {
-    detailLines.push('', copy.unpackedHint);
-  } else if (!selection.asset) {
-    detailLines.push('', copy.missingAssetHint);
-  }
-
-  const notes = formatReleaseNotes(release.body);
-  if (notes) {
-    detailLines.push('', copy.whatsNewHeading, notes);
-  }
-
-  const releaseUrl = isAllowedDownloadUrl(release.html_url)
+  activeRelease = release;
+  activeLatestVersion = latestVersion;
+  activeSelection = selectReleaseAssets(release.assets, activeInstallKind);
+  activeReleaseUrl = isAllowedDownloadUrl(release.html_url)
     ? release.html_url
     : RELEASES_PAGE_URL;
 
-  if (!canAutoInstall || !selection.asset) {
-    const promptResult = await showMessageBoxSafe(win, {
-      type: 'info',
-      title: copy.availableTitle,
-      message: copy.availableMessage(latestVersion),
-      detail: detailLines.join('\n'),
-      buttons: [copy.btnOpenGitHub, copy.btnLater],
-      defaultId: 0,
-      cancelId: 1,
-      checkboxLabel: copy.skipCheckbox(latestVersion),
-      checkboxChecked: false,
-    });
-
-    if (promptResult.checkboxChecked && promptResult.response === 1) {
-      config.set('options.skippedUpdateVersion', latestVersion);
-    } else if (promptResult.response === 0) {
-      shell.openExternal(releaseUrl).catch(console.error);
-    }
-    return;
+  const matchedAsset = activeSelection.asset;
+  if (matchedAsset) {
+    const sizeStr = matchedAsset.size > 0 ? formatDownloadSize(matchedAsset.size, lang) : '';
+    pushLog(copy.logFoundRelease(latestVersion, matchedAsset.name, sizeStr), 'ok');
+  } else {
+    pushLog(copy.logFoundReleaseNoAsset(latestVersion), 'warn');
   }
 
-  const promptResult = await showMessageBoxSafe(win, {
-    type: 'info',
-    title: copy.availableTitle,
-    message: copy.availableMessage(latestVersion),
-    detail: detailLines.join('\n'),
-    buttons: [copy.btnDownloadAndUpdate, copy.btnOpenGitHub, copy.btnLater],
-    defaultId: 0,
-    cancelId: 2,
-    checkboxLabel: copy.skipCheckbox(latestVersion),
-    checkboxChecked: false,
-  });
-
-  if (promptResult.response === 1) {
-    shell.openExternal(releaseUrl).catch(console.error);
-    return;
-  }
-
-  if (promptResult.response !== 0) {
-    if (promptResult.checkboxChecked) {
-      config.set('options.skippedUpdateVersion', latestVersion);
-    }
-    return;
-  }
-
-  // Clear skipped marker when the user actively accepts the update.
-  if (skippedVersion === latestVersion) {
-    config.set('options.skippedUpdateVersion', '');
-  }
-
-  activeOperation = 'downloading';
-  let downloaded: { runDir: string; downloadedExe: string };
-  try {
-    downloaded = await downloadAndVerifyAsset(
-      win,
-      selection.asset,
-      installKind,
-      selection.latestYmlAsset,
-      selection.checksumAsset,
-      copy,
-    );
-  } catch (error) {
-    activeOperation = null;
-    const errorDetail = error instanceof Error ? error.message : String(error);
-    const errResponse = await showMessageBoxSafe(win, {
-      type: 'error',
-      title: copy.errorTitle,
-      message: copy.downloadErrorMessage,
-      detail: errorDetail,
-      buttons: [copy.btnOpenGitHub, copy.btnClose],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    if (errResponse.response === 0) {
-      shell.openExternal(releaseUrl).catch(console.error);
-    }
-    return;
-  }
-  activeOperation = null;
-
-  const confirmResult = await showMessageBoxSafe(win, {
-    type: 'question',
-    title: copy.readyTitle,
-    message: copy.readyMessage(latestVersion),
-    detail:
-      installKind === 'portable'
-        ? copy.readyDetailPortable
-        : copy.readyDetailNsis,
-    buttons: [copy.btnInstallAndRestart, copy.btnCancel],
-    defaultId: 0,
-    cancelId: 1,
-  });
-
-  if (confirmResult.response !== 0) {
-    try {
-      fs.rmSync(downloaded.runDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors.
-    }
-    return;
-  }
-
-  try {
-    launchUpdateHelperAndQuit(
-      installKind,
-      downloaded.runDir,
-      downloaded.downloadedExe,
-    );
-  } catch (error) {
-    const errorDetail = error instanceof Error ? error.message : String(error);
-    await showMessageBoxSafe(win, {
-      type: 'error',
-      title: copy.errorTitle,
-      message: copy.downloadErrorMessage,
-      detail: errorDetail,
-      buttons: [copy.btnClose],
-    });
-  }
+  showAvailableState();
+  openOrFocusUpdaterWindow(win);
 }
 
 export function setupAutoUpdater(win: BrowserWindow): void {
-  if (process.platform !== 'win32' || isTesting()) {
+  mainWindowRef = win;
+  if (process.platform !== 'win32') {
     return;
   }
 
@@ -921,6 +1430,10 @@ export function setupAutoUpdater(win: BrowserWindow): void {
     if (startupTimer) {
       clearTimeout(startupTimer);
       startupTimer = null;
+    }
+    if (updaterWin && !updaterWin.isDestroyed()) {
+      updaterWin.destroy();
+      updaterWin = null;
     }
   });
 }

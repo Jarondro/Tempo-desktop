@@ -150,14 +150,9 @@ internal static class NativeSpotifyPatcher
             // Fast O(1) warm-start check: skip reading/hashing script + opening 15 MB xpui.spa ZIP
             // when neither Spotify source files nor Tempo UI script/options changed.
             var scriptInfo = new FileInfo(scriptSourcePath);
-            var iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png");
-            string iconStamp = File.Exists(iconPath)
-                ? new FileInfo(iconPath).Length + ":" + new FileInfo(iconPath).LastWriteTimeUtc.Ticks
-                : "0:0";
             var fastUiStamp =
                 sourceStamp + "|" +
                 scriptInfo.Length + ":" + scriptInfo.LastWriteTimeUtc.Ticks + "|" +
-                iconStamp + "|" +
                 (options.AdBlockEnabled ? "1" : "0") + "|" +
                 (options.HideUpgradeEnabled ? "1" : "0") + "|" +
                 (options.SyncRev ?? "0");
@@ -452,12 +447,6 @@ internal static class NativeSpotifyPatcher
     private static string BuildInjectedScript(string scriptSourcePath, NativePatchOptions options)
     {
         var scriptContent = File.ReadAllText(scriptSourcePath, Utf8NoBom);
-        var youtubeIconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "youtube.png");
-        if (File.Exists(youtubeIconPath))
-        {
-            var iconBase64 = Convert.ToBase64String(File.ReadAllBytes(youtubeIconPath));
-            scriptContent = scriptContent.Replace("__TEMPO_YOUTUBE_ICON__", iconBase64);
-        }
         return scriptContent
             .Replace("__TEMPO_ADBLOCK_DEFAULT__", options.AdBlockEnabled ? "true" : "false")
             .Replace("__TEMPO_HIDE_UPGRADE_DEFAULT__", options.HideUpgradeEnabled ? "true" : "false")

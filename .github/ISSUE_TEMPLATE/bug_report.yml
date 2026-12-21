@@ -12,7 +12,7 @@ body:
         required: true
       - label: I have checked existing issues for a matching bug report.
         required: true
-      - label: I understand that Tempo Desktop has no affiliation with Google, YouTube, or Spotify.
+      - label: I understand that Tempo Desktop has no affiliation with Spotify.
         required: true
 - type: input
   id: app-version
@@ -63,6 +63,6 @@ body:
 - type: textarea
   attributes:
     label: Additional Information
-    description: Add logs, screenshots, or enabled plugins/settings if helpful.
+    description: Add logs, screenshots, or settings if helpful.
   validations:
     required: false

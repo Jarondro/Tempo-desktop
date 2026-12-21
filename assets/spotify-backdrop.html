@@ -262,9 +262,6 @@
       <section id="tempo-loading" class="tempo-loading" data-active="false">
         <div class="tempo-spinner" aria-hidden="true"></div>
         <div class="tempo-loading-text">Spouštím Spotify…</div>
-        <button id="btn-loading-ytm" type="button" class="tempo-btn tempo-btn--ghost" style="margin-left: 0">
-          Zpět do YouTube Music
-        </button>
       </section>
 
       <section id="tempo-card" class="tempo-card" data-active="false">
@@ -288,8 +285,8 @@
           <button id="btn-download" type="button" class="tempo-btn tempo-btn--primary">
             Stáhnout přímo ze Spotify
           </button>
-          <button id="btn-ytm" type="button" class="tempo-btn tempo-btn--ghost">
-            Zpět do YouTube Music
+          <button id="btn-retry" type="button" class="tempo-btn tempo-btn--ghost">
+            Zkusit znovu
           </button>
         </div>
       </section>
@@ -309,8 +306,7 @@
       const urlBtn = document.getElementById('btn-url');
       const noteEl = document.getElementById('card-note');
       const downloadBtn = document.getElementById('btn-download');
-      const ytmBtn = document.getElementById('btn-ytm');
-      const loadingYtmBtn = document.getElementById('btn-loading-ytm');
+      const retryBtn = document.getElementById('btn-retry');
 
       let currentStatus = 'loading';
 
@@ -334,34 +330,32 @@
                 ? 'Aktualizuji Spotify… (po dokončení se automaticky znovu otevře)'
                 : 'Spouštím Spotify…';
           }
-          loadingYtmBtn.hidden = status === 'updating';
           return;
         }
 
         loadingEl.dataset.active = 'false';
         cardEl.dataset.active = 'true';
 
-        if (status === 'store') {
+        const stopped = status === 'stopped';
+        urlBtn.hidden = noteEl.hidden = downloadBtn.hidden = stopped;
+        retryBtn.textContent = stopped ? 'Spustit Spotify' : 'Zkusit znovu';
+        retryBtn.classList.toggle('tempo-btn--primary', stopped);
+        retryBtn.classList.toggle('tempo-btn--ghost', !stopped);
+        if (stopped) {
+          titleEl.textContent = 'Spotify se zavřelo';
+          descEl.textContent = 'Spotify můžeš znovu spustit přímo tady.';
+        } else if (status === 'store') {
           titleEl.textContent = 'Máš verzi Spotify z Microsoft Storu';
           descEl.textContent =
             'Verze z Microsoft Storu v Tempu nefunguje. Odinstaluj ji prosím a pro správnou funkčnost si nainstaluj klasickou verzi přímo z webu Spotify:';
-          urlBtn.hidden = false;
-          noteEl.hidden = false;
-          downloadBtn.hidden = false;
         } else if (status === 'missing') {
           titleEl.textContent = 'Chybí aplikace Spotify pro Windows';
           descEl.textContent =
             'Pro funkčnost Spotify v Tempu musíš mít v počítači nainstalovanou desktopovou verzi přímo ze Spotify:';
-          urlBtn.hidden = false;
-          noteEl.hidden = false;
-          downloadBtn.hidden = false;
         } else {
           titleEl.textContent = 'Spotify se nepodařilo spustit';
           descEl.textContent =
             'Nativní aplikaci Spotify se nepodařilo připojit. Zkontroluj, zda máš nainstalovanou verzi přímo z oficiálního webu Spotify:';
-          urlBtn.hidden = false;
-          noteEl.hidden = false;
-          downloadBtn.hidden = false;
         }
       }
 
@@ -373,8 +367,7 @@
 
       urlBtn.addEventListener('click', openDownload);
       downloadBtn.addEventListener('click', openDownload);
-      ytmBtn.addEventListener('click', () => controls && controls.returnToYouTubeMusic());
-      loadingYtmBtn.addEventListener('click', () => controls && controls.returnToYouTubeMusic());
+      retryBtn.addEventListener('click', () => controls && controls.retry());
 
       // Automatically detect newly installed Spotify when the user returns to the Tempo window.
       window.addEventListener('focus', () => {

@@ -16,4 +16,15 @@ $compilerArgs = @(
 & $compiler @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw 'SpotifyHost.exe compilation failed.' }
 
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'youtube.png'), (Join-Path $PSScriptRoot 'spotify.png'), (Join-Path $PSScriptRoot 'spotify-native-ui.js') -Destination $output -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'spotify.png') -Destination $output -Force
+
+$pkgPath = Join-Path $PSScriptRoot '../package.json'
+$pkgVersion = (Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+$uiSrcPath = Join-Path $PSScriptRoot 'spotify-native-ui.js'
+$uiDstPath = Join-Path $output 'spotify-native-ui.js'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$uiContent = [IO.File]::ReadAllText($uiSrcPath, $utf8NoBom)
+if ($pkgVersion) {
+    $uiContent = $uiContent.Replace('__TEMPO_VERSION__', [string]$pkgVersion)
+}
+[IO.File]::WriteAllText($uiDstPath, $uiContent, $utf8NoBom)
